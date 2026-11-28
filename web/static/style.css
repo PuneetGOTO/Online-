@@ -2487,3 +2487,23 @@ body.is-readonly .readonly-pill { display: inline-flex; }
   }
   .lm-hud-bl { display: none; }
 }
+
+/* 節點分色圖例（每台伺服器一個顏色） */
+.lm-node-legend {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.lm-node-legend:empty { display: none; }
+.lm-node-legend .lm-leg {
+  font-size: 11px;
+  color: #94a3b8;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

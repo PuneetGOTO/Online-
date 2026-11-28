@@ -2928,6 +2928,7 @@ def _extract_jtl_event(
         "ok": ok,
         "ms": ms,
         "mode": "proxy" if is_proxy else "direct",
+        "node": "" if is_proxy else src_label,
         "plan": plan or ("oneshot-proxy.jmx" if is_proxy else "oneshot.jmx"),
     }
 
@@ -3080,6 +3081,10 @@ async def loadtest_stream(request: Request):
             lt = await asyncio.to_thread(loadtest_status)
             state = lt.get("state", "idle")
             jtl_name = (lt.get("jtl") or "").strip()
+            if not jtl_name and state == "running":
+                # 相容舊版 bot：狀態檔沒有 jtl 欄位時，退回最新的 jtl
+                latest = await asyncio.to_thread(_latest_jtl_file)
+                jtl_name = latest.name if latest else ""
             jtl_path = (RESULTS_DIR / jtl_name) if jtl_name else None
 
             if jtl_path and jtl_path != cur_jtl:

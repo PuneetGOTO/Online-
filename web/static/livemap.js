@@ -4,6 +4,28 @@
 (() => {
   const DEG = Math.PI / 180;
 
+  // 每台節點一個固定顏色，讓不同伺服器的流量在球面上可區分
+  const NODE_PALETTE = [
+    [56, 189, 248], [168, 85, 247], [34, 197, 94], [251, 146, 60],
+    [236, 72, 153], [250, 204, 21], [45, 212, 191], [129, 140, 248],
+  ];
+
+  function nodeColor(key) {
+    if (!key) return null;
+    let h = 0;
+    for (let i = 0; i < key.length; i += 1) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    return NODE_PALETTE[h % NODE_PALETTE.length];
+  }
+
+  function mixRgb(a, b, t) {
+    return [0, 1, 2].map((i) => Math.round(a[i] * (1 - t) + b[i] * t));
+  }
+
+  function lighten(c, amt) {
+    const d = amt == null ? 70 : amt;
+    return c.map((v) => Math.min(255, v + d));
+  }
+
   // 簡化世界陸塊多邊形 [lon, lat]
   const LANDMASSES = [
     // North America
@@ -294,6 +316,7 @@
               energy: n.online ? 0.45 : 0.15,
               region: n.region || '—',
               ip: n.host,
+              rgb: nodeColor(n.key),
               lastTs: Date.now(),
             });
           }
@@ -304,9 +327,26 @@
           replayBtn.disabled = !data.latest_stem;
           replayBtn.title = data.latest_stem ? `回放 ${data.latest_stem}` : '尚無歷史紀錄可回放';
         }
+        this.renderNodeLegend();
       } catch (err) {
         console.warn('[livemap init]', err);
       }
+    }
+
+    renderNodeLegend() {
+      const el = document.getElementById('lm-node-legend');
+      if (!el) return;
+      const nodes = (this.mapMeta.nodes || []).slice(0, 8);
+      if (!nodes.length) {
+        el.innerHTML = '';
+        return;
+      }
+      el.innerHTML = nodes.map((node) => {
+        const c = nodeColor(node.key) || [100, 116, 139];
+        const rgb = c.join(', ');
+        const name = String(node.key || '').replace(/^bot-/, '');
+        return `<span class="lm-leg node" title="${node.key}"><i style="background:rgb(${rgb});box-shadow:0 0 8px rgb(${rgb})"></i> ${name}</span>`;
+      }).join('');
     }
 
     connectStream() {
@@ -549,6 +589,7 @@
         speed: 0.015 + Math.random() * 0.008,
         mode,
         ok: Boolean(evt.ok),
+        rgb: nodeColor(evt.node),
         alt: 0.22 + Math.random() * 0.22,
         rippled: false,
       });
@@ -562,6 +603,7 @@
         energy: 1.0,
         region: evt.src_region || '—',
         ip: evt.src_ip,
+        rgb: nodeColor(evt.node),
         lastTs: now,
       });
       if (this.stacks.size > 160) {
@@ -911,13 +953,15 @@
         if (p0.z <= 0.02) return;
 
         const segments = st.energy > 0.5 ? 5 : 3;
-        const baseColor = st.mode === 'proxy'
-          ? [236, 72, 153]
-          : st.mode === 'err'
-            ? [244, 63, 94]
-            : st.mode === 'direct'
-              ? [56, 189, 248]
-              : [100, 116, 139];
+        const baseColor = st.rgb
+          ? (st.mode === 'err' ? mixRgb(st.rgb, [244, 63, 94], 0.6) : st.rgb)
+          : st.mode === 'proxy'
+            ? [236, 72, 153]
+            : st.mode === 'err'
+              ? [244, 63, 94]
+              : st.mode === 'direct'
+                ? [56, 189, 248]
+                : [100, 116, 139];
 
         // Surface glow dot
         ctx.fillStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${0.5 + st.energy * 0.5})`;
@@ -980,16 +1024,20 @@
         const headT = Math.min(1.0, arc.t);
         const tailT = Math.max(0.0, arc.t - 0.34);
         const steps = 22;
-        const color = !arc.ok
-          ? '251, 113, 133'
-          : arc.mode === 'proxy'
-            ? '236, 72, 153'
-            : '56, 189, 248';
-        const headColor = !arc.ok
-          ? '254, 205, 211'
-          : arc.mode === 'proxy'
-            ? '251, 207, 232'
-            : '224, 242, 254';
+        const color = arc.rgb
+          ? (arc.ok ? arc.rgb.join(', ') : mixRgb(arc.rgb, [244, 63, 94], 0.6).join(', '))
+          : !arc.ok
+            ? '251, 113, 133'
+            : arc.mode === 'proxy'
+              ? '236, 72, 153'
+              : '56, 189, 248';
+        const headColor = arc.rgb
+          ? (arc.ok ? lighten(arc.rgb).join(', ') : '254, 205, 211')
+          : !arc.ok
+            ? '254, 205, 211'
+            : arc.mode === 'proxy'
+              ? '251, 207, 232'
+              : '224, 242, 254';
 
         let prev = null;
         for (let s = 0; s <= steps; s += 1) {
