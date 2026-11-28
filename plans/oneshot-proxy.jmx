@@ -45,10 +45,6 @@
           <stringProp name="HTTPSampler.proxyPort">${__P(proxyPort,)}</stringProp>
           <stringProp name="HTTPSampler.proxyUser">${__P(proxyUser,)}</stringProp>
           <stringProp name="HTTPSampler.proxyPass">${__P(proxyPass,)}</stringProp>
-          <stringProp name="HTTPSampler.proxyHost">${px_host}</stringProp>
-          <stringProp name="HTTPSampler.proxyPort">${px_port}</stringProp>
-          <stringProp name="HTTPSampler.proxyUser">${px_user}</stringProp>
-          <stringProp name="HTTPSampler.proxyPass">${px_pass}</stringProp>
         </HTTPSamplerProxy>
         <hashTree>
           <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers" enabled="true">

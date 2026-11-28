@@ -2852,6 +2852,25 @@ def _extract_jtl_event(
     src_label = ""
     src_region = "—"
 
+    # JTL 的 threadName 形如 "124.243.169.128-Threads 1-1"，
+    # 開頭就是發出這筆請求的節點 IP。代理模式下所有請求都從同一個代理出口，
+    # 單看 src_ip 分不出是哪台機器，靠這個才能逐節點上色。
+    thread_ip = ""
+    m_thread = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})-", (row.get("threadName") or "").strip())
+    if m_thread:
+        thread_ip = m_thread.group(1)
+
+    def _node_key_of(ip: str) -> str:
+        if not ip:
+            return ""
+        for nk, ncfg in (node_map or {}).items():
+            if ncfg.get("host") == ip:
+                return nk
+        for nk, nip in (status.get("node_ips") or {}).items():
+            if nip == ip:
+                return nk
+        return ""
+
     if is_proxy:
         pool = status.get("proxy_pool") or proxy_hosts or (
             [status["proxy_host"]] if status.get("proxy_host") else []
@@ -2868,10 +2887,15 @@ def _extract_jtl_event(
             src_label = "proxy"
         src_geo = _geo_of_ip(src_ip, "")
         src_region = src_geo.get("country") or "PROXY"
+        proxy_node_key = _node_key_of(thread_ip)
     else:
         matched_key = ""
         matched_cfg = None
-        if raw_host:
+        if thread_ip:
+            matched_key = _node_key_of(thread_ip)
+            if matched_key:
+                matched_cfg = node_map.get(matched_key)
+        if not matched_cfg and raw_host:
             if raw_host in node_map:
                 matched_key, matched_cfg = raw_host, node_map[raw_host]
             else:
@@ -2928,7 +2952,7 @@ def _extract_jtl_event(
         "ok": ok,
         "ms": ms,
         "mode": "proxy" if is_proxy else "direct",
-        "node": "" if is_proxy else src_label,
+        "node": (proxy_node_key if is_proxy else src_label) or "",
         "plan": plan or ("oneshot-proxy.jmx" if is_proxy else "oneshot.jmx"),
     }
 
