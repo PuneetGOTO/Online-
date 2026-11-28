@@ -203,7 +203,8 @@ def plan_path(name: str) -> Path | None:
 async def execute_test(channel, key: str, target: dict, chosen: list,
                        per_node: int, actual_total: int, duration: int,
                        operator: str, override: bool, extra: dict = None,
-                       plan: str = None, global_extra: dict = None) -> None:
+                       plan: str = None, global_extra: dict = None,
+                       proxy_hosts: list[str] = None) -> None:
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     jtl = RESULTS_DIR / f"{key}-{ts}.jtl"
     report = RESULTS_DIR / f"{key}-{ts}-report"
@@ -226,14 +227,26 @@ async def execute_test(channel, key: str, target: dict, chosen: list,
 
     node_names = ", ".join(k for k, _ in chosen)
     started_ts = RUNNING["started"].timestamp()
+    is_proxy = bool(global_extra and global_extra.get("proxyHost"))
+    proxy_pool = (
+        list(proxy_hosts[:200])
+        if proxy_hosts
+        else ([global_extra["proxyHost"]] if is_proxy else [])
+    )
     base = {
         "key": key,
         "domain": target["domain"],
         "client": target.get("client", ""),
         "plan": plan_name,
+        "jtl": jtl.name,
         "threads": actual_total,
         "per_node": per_node,
         "nodes": [k for k, _ in chosen],
+        "node_ips": {k: cfg["host"] for k, cfg in chosen},
+        "node_regions": {k: cfg.get("region", "—") for k, cfg in chosen},
+        "proxy": is_proxy,
+        "proxy_host": (global_extra or {}).get("proxyHost", ""),
+        "proxy_pool": proxy_pool,
         "duration": duration,
         "started_ts": started_ts,
         "operator": operator,
@@ -991,6 +1004,7 @@ async def start_cmd(interaction: discord.Interaction, key: str, threads: int,
         extra={"protocol": protocol, "port": port, "path": path, "method": method},
         plan="oneshot-proxy.jmx" if proxy else (target.get("plan") or "oneshot.jmx"),
         global_extra=proxy_params(http_pool) if proxy else None,
+        proxy_hosts=[p.host for p in http_pool] if proxy else None,
     )
 
 
@@ -999,7 +1013,8 @@ async def execute_stepped(channel, key: str, target: dict, stages: list[int],
                           duration: int, gap: int, operator: str,
                           url: str, extra: dict, only: list = None,
                           plan: str = "oneshot.jmx",
-                          global_extra: dict = None) -> None:
+                          global_extra: dict = None,
+                          proxy_hosts: list[str] = None) -> None:
     """逐級加壓，找出容量拐點。
 
     每級都是一次完整的分散式壓測；級與級之間留 gap 秒，讓 WAF 速率限制
@@ -1082,10 +1097,22 @@ async def execute_stepped(channel, key: str, target: dict, stages: list[int],
             global_extra=global_extra,
         )
 
+        is_proxy = bool(global_extra and global_extra.get("proxyHost"))
+        proxy_pool = (
+            list(proxy_hosts[:200])
+            if proxy_hosts
+            else ([global_extra["proxyHost"]] if is_proxy else [])
+        )
         base = {
             "key": key, "domain": target["domain"],
             "client": target.get("client", ""), "plan": plan,
+            "jtl": jtl.name,
             "threads": actual, "per_node": per_node, "nodes": node_list,
+            "node_ips": {k: cfg["host"] for k, cfg in chosen},
+            "node_regions": {k: cfg.get("region", "—") for k, cfg in chosen},
+            "proxy": is_proxy,
+            "proxy_host": (global_extra or {}).get("proxyHost", ""),
+            "proxy_pool": proxy_pool,
             "duration": duration, "started_ts": started_ts,
             "operator": operator, "override": False,
             "mode": "stepped", "stage_index": idx,
@@ -1369,6 +1396,7 @@ async def stepped_cmd(interaction: discord.Interaction, key: str, stages: str,
         extra={"protocol": protocol, "port": port, "path": path, "method": method},
         plan="oneshot-proxy.jmx" if proxy else (target.get("plan") or "oneshot.jmx"),
         global_extra=proxy_params(http_pool) if proxy else None,
+        proxy_hosts=[p.host for p in http_pool] if proxy else None,
     )
 
 

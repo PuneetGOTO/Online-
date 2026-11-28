@@ -7,6 +7,7 @@ const ICON_TRASH = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden=
 
 const VIEW_TITLES = {
   overview: '總覽儀表板',
+  livemap: '即時壓測地圖',
   nodes: '伺服器節點',
   targets: '壓測目標',
   reports: '壓測報告',
@@ -51,6 +52,10 @@ function setView(view) {
   $('#app').classList.remove('sidebar-open');
   if (targetView === 'accounts' && currentUser && currentUser.role === 'admin') {
     loadUsers();
+  }
+  if (window.LiveMap) {
+    if (targetView === 'livemap' && currentUser) window.LiveMap.activate();
+    else window.LiveMap.deactivate();
   }
 }
 
@@ -139,6 +144,7 @@ function showLogin(setupRequired = false) {
   currentUser = null;
   document.body.classList.remove('is-readonly');
   delete document.body.dataset.role;
+  if (window.LiveMap) window.LiveMap.deactivate();
   $('#login').classList.remove('hidden');
   $('#app').classList.add('hidden');
   stopTimers();
@@ -1131,6 +1137,12 @@ function renderLoadtest(lt) {
     lastResultsKey = ltCache.key;
     loadResults();
   }
+  const navMapDot = $('#nav-badge-livemap');
+  if (navMapDot) {
+    const dotCls = state === 'running' ? 'run' : state === 'done' ? 'ok' : (state === 'failed' || state === 'aborted') ? 'err' : '';
+    navMapDot.className = 'nav-dot' + (dotCls ? ' ' + dotCls : '');
+  }
+  if (window.LiveMap) window.LiveMap.onLoadtestStatus(ltCache);
   $('#lt-panel').className = 'panel lt-panel ' + state;
   $('#lt-state').textContent = LT_LABELS[state] || state;
 
@@ -1614,6 +1626,7 @@ function applyPermissions(user) {
   const curView = $('#workspace').dataset.view || 'overview';
   const viewPermOk = curView === 'accounts'
     || (curView === 'overview' && hasAnyBiz)
+    || (curView === 'livemap' && perms.includes('status'))
     || perms.includes(curView);
   if (!viewPermOk) {
     setView(hasAnyBiz ? 'overview' : 'accounts');
@@ -2023,6 +2036,11 @@ $('#btn-refresh').addEventListener('click', async () => {
   if (ok) toast('狀態已更新', 'ok');
 });
 
+const btnOpenMap = $('#btn-open-livemap');
+if (btnOpenMap) {
+  btnOpenMap.addEventListener('click', () => setView('livemap'));
+}
+
 async function boot() {
   try {
     const session = await api('/api/session');
@@ -2032,6 +2050,9 @@ async function boot() {
     }
     if (session.user) renderMe(session.user);
     showApp();
+    if ($('#workspace').dataset.view === 'livemap' && window.LiveMap) {
+      window.LiveMap.activate();
+    }
     await refreshState();
     if (currentUser && currentUser.role === 'admin') {
       loadUsers();

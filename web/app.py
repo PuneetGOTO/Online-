@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -41,6 +43,11 @@ try:  # 以 python -m uvicorn web.app:app 啟動時
 except ImportError:  # 以 python web/app.py 啟動時
     import report as report_mod
 
+try:
+    from core import proxy as proxy_mod
+except ImportError:
+    proxy_mod = None
+
 # ---------------------------------------------------------------- 路徑與設定
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -50,6 +57,8 @@ TARGETS_FILE = PROJECT_DIR / "config" / "targets.json"
 PLANS_DIR = PROJECT_DIR / "plans"
 CRED_FILE = PROJECT_DIR / "config" / "credentials.json"
 USERS_FILE = PROJECT_DIR / "config" / "users.json"
+GEO_CACHE_FILE = PROJECT_DIR / "config" / "geo_cache.json"
+PROXIES_FILE = PROJECT_DIR / "config" / "proxies.txt"
 DEPLOY_DIR = PROJECT_DIR / "deploy"
 STATIC_DIR = BASE_DIR / "static"
 LOG_DIR = PROJECT_DIR / "results" / "deploys"
@@ -2674,6 +2683,503 @@ async def bot_action(
 @app.get("/api/loadtest")
 async def get_loadtest(_=Depends(require_perm("status", write=False))):
     return await asyncio.to_thread(loadtest_status)
+
+
+# ---------------------------------------------------------------- 即時 3D 地圖與 GeoIP
+
+REGION_COORDS = {
+    "HK": (22.3193, 114.1694, "Hong Kong", "HK"),
+    "SG": (1.3521, 103.8198, "Singapore", "SG"),
+    "JP": (35.6762, 139.6503, "Tokyo", "JP"),
+    "TW": (25.0330, 121.5654, "Taipei", "TW"),
+    "US": (37.7749, -122.4194, "San Francisco", "US"),
+    "DE": (50.1109, 8.6821, "Frankfurt", "DE"),
+    "GB": (51.5074, -0.1278, "London", "GB"),
+    "UK": (51.5074, -0.1278, "London", "GB"),
+    "KR": (37.5665, 126.9780, "Seoul", "KR"),
+    "CN": (31.2304, 121.4737, "Shanghai", "CN"),
+    "FR": (48.8566, 2.3522, "Paris", "FR"),
+    "NL": (52.3676, 4.9041, "Amsterdam", "NL"),
+    "AU": (-33.8688, 151.2093, "Sydney", "AU"),
+    "CA": (43.6532, -79.3832, "Toronto", "CA"),
+    "IN": (19.0760, 72.8777, "Mumbai", "IN"),
+    "BR": (-23.5505, -46.6333, "Sao Paulo", "BR"),
+    "RU": (55.7558, 37.6173, "Moscow", "RU"),
+    "VN": (10.8231, 106.6297, "Ho Chi Minh", "VN"),
+    "TH": (13.7563, 100.5018, "Bangkok", "TH"),
+    "MY": (3.1390, 101.6869, "Kuala Lumpur", "MY"),
+    "ID": (-6.2088, 106.8456, "Jakarta", "ID"),
+    "PH": (14.5995, 120.9842, "Manila", "PH"),
+    "AE": (25.2048, 55.2708, "Dubai", "AE"),
+    "ZA": (-26.2041, 28.0473, "Johannesburg", "ZA"),
+    "雲端": (22.3193, 114.1694, "Cloud Edge", "HK"),
+}
+
+_DNS_CACHE: dict[str, tuple[str, float]] = {}
+_GEO_MEM: dict[str, dict] = {}
+_GEO_LOADED = False
+
+
+def _load_geo_cache() -> None:
+    global _GEO_LOADED
+    if _GEO_LOADED:
+        return
+    _GEO_LOADED = True
+    if GEO_CACHE_FILE.exists():
+        try:
+            data = json.loads(GEO_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _GEO_MEM.update(data)
+        except Exception:
+            pass
+
+
+def _save_geo_cache() -> None:
+    try:
+        GEO_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = GEO_CACHE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(_GEO_MEM, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(GEO_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _resolve_host_ip(host: str) -> str:
+    host = (host or "").strip()
+    if not host:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    now = time.time()
+    cached = _DNS_CACHE.get(host)
+    if cached and now - cached[1] < 300:
+        return cached[0]
+    try:
+        ip = socket.gethostbyname(host)
+        _DNS_CACHE[host] = (ip, now)
+        return ip
+    except Exception:
+        return host
+
+
+def _fallback_geo(key: str, region_hint: str = "") -> dict:
+    hint = (region_hint or "").strip().upper()
+    base = REGION_COORDS.get(hint) or REGION_COORDS.get((region_hint or "").strip())
+    h = int(hashlib.md5((key or "node").encode("utf-8")).hexdigest()[:8], 16)
+    if base:
+        lat, lon, city, country = base
+        jlat = ((h & 0xFF) / 255.0 - 0.5) * 1.4
+        jlon = (((h >> 8) & 0xFF) / 255.0 - 0.5) * 1.4
+        return {"lat": round(lat + jlat, 4), "lon": round(lon + jlon, 4), "city": city, "country": country}
+    keys = list(REGION_COORDS.keys())
+    pick = REGION_COORDS[keys[h % len(keys)]]
+    jlat = ((h & 0xFF) / 255.0 - 0.5) * 2.0
+    jlon = (((h >> 8) & 0xFF) / 255.0 - 0.5) * 2.0
+    return {"lat": round(pick[0] + jlat, 4), "lon": round(pick[1] + jlon, 4), "city": pick[2], "country": pick[3]}
+
+
+def _geo_of_ip(ip_or_host: str, region_hint: str = "") -> dict:
+    _load_geo_cache()
+    ip = _resolve_host_ip(ip_or_host)
+    if not ip:
+        return _fallback_geo("empty", region_hint)
+
+    try:
+        ip_obj = ipaddress.ip_address(ip)
+        is_private = ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved
+    except ValueError:
+        is_private = True
+
+    if is_private:
+        return _fallback_geo(ip, region_hint)
+
+    if ip in _GEO_MEM:
+        return _GEO_MEM[ip]
+
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,city,lat,lon",
+            headers={"User-Agent": "loadtest-console/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("status") == "success" and data.get("lat") is not None:
+            geo = {
+                "lat": float(data["lat"]),
+                "lon": float(data["lon"]),
+                "city": data.get("city") or "",
+                "country": data.get("countryCode") or data.get("country") or region_hint or "",
+            }
+            _GEO_MEM[ip] = geo
+            _save_geo_cache()
+            return geo
+    except Exception:
+        pass
+
+    geo = _fallback_geo(ip, region_hint)
+    _GEO_MEM[ip] = geo
+    return geo
+
+
+def _load_proxy_hosts() -> list[str]:
+    if not PROXIES_FILE.exists() or proxy_mod is None:
+        return []
+    try:
+        pool, _ = proxy_mod.load(PROXIES_FILE)
+        http_pool, _ = proxy_mod.split_by_scheme(pool)
+        return [p.host for p in http_pool]
+    except Exception:
+        return []
+
+
+def _extract_jtl_event(
+    row: dict,
+    idx: int,
+    status: dict,
+    node_map: dict,
+    proxy_hosts: list[str],
+    dst_info: dict,
+) -> dict:
+    plan = (status.get("plan") or "").strip()
+    is_proxy = bool(status.get("proxy") or plan.endswith("proxy.jmx"))
+
+    raw_host = (row.get("Hostname") or row.get("hostname") or "").strip()
+    src_ip = ""
+    src_label = ""
+    src_region = "—"
+
+    if is_proxy:
+        pool = status.get("proxy_pool") or proxy_hosts or (
+            [status["proxy_host"]] if status.get("proxy_host") else []
+        )
+        if pool:
+            chosen_p = pool[idx % len(pool)]
+            src_ip = _resolve_host_ip(chosen_p)
+            src_label = "proxy"
+        elif raw_host:
+            src_ip = _resolve_host_ip(raw_host)
+            src_label = "proxy"
+        else:
+            src_ip = "proxy-gateway"
+            src_label = "proxy"
+        src_geo = _geo_of_ip(src_ip, "")
+        src_region = src_geo.get("country") or "PROXY"
+    else:
+        matched_key = ""
+        matched_cfg = None
+        if raw_host:
+            if raw_host in node_map:
+                matched_key, matched_cfg = raw_host, node_map[raw_host]
+            else:
+                for nk, ncfg in node_map.items():
+                    if ncfg.get("host") == raw_host or nk.lower() == raw_host.lower():
+                        matched_key, matched_cfg = nk, ncfg
+                        break
+        if not matched_cfg:
+            node_ips = status.get("node_ips") or {}
+            node_keys = list(node_ips.keys()) or list(status.get("nodes") or []) or [
+                k for k, v in node_map.items() if v.get("enabled", True)
+            ]
+            if node_keys:
+                matched_key = node_keys[idx % len(node_keys)]
+                matched_cfg = node_map.get(matched_key) or {
+                    "host": node_ips.get(matched_key, raw_host or matched_key),
+                    "region": (status.get("node_regions") or {}).get(matched_key, "—"),
+                }
+        if matched_cfg:
+            src_ip = _resolve_host_ip(matched_cfg.get("host") or matched_key)
+            src_label = matched_key
+            src_region = matched_cfg.get("region") or "—"
+        else:
+            src_ip = _resolve_host_ip(raw_host or MASTER_IP)
+            src_label = raw_host or "node"
+        src_geo = _geo_of_ip(src_ip, src_region)
+        if src_region == "—":
+            src_region = src_geo.get("country") or "—"
+
+    try:
+        ms = int(row.get("elapsed") or 0)
+    except ValueError:
+        ms = 0
+    try:
+        ts_ms = int(row.get("timeStamp") or 0)
+        ts_str = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%H:%M:%S") if ts_ms else datetime.now().strftime("%H:%M:%S")
+    except Exception:
+        ts_str = datetime.now().strftime("%H:%M:%S")
+
+    ok = (row.get("success") or "").strip().lower() == "true"
+    code = (row.get("responseCode") or ("200" if ok else "ERR")).strip()
+
+    return {
+        "seq": idx + 1,
+        "ts": ts_str,
+        "src_ip": src_ip,
+        "src_label": src_label,
+        "src_region": src_region,
+        "src_geo": src_geo,
+        "dst_domain": dst_info["domain"],
+        "dst_ip": dst_info["ip"],
+        "dst_geo": dst_info["geo"],
+        "code": code,
+        "ok": ok,
+        "ms": ms,
+        "mode": "proxy" if is_proxy else "direct",
+        "plan": plan or ("oneshot-proxy.jmx" if is_proxy else "oneshot.jmx"),
+    }
+
+
+def _resolve_dst_info(domain: str) -> dict:
+    domain = (domain or "").strip()
+    if not domain:
+        return {"domain": "", "ip": "", "geo": _fallback_geo("target", "US")}
+    ip = _resolve_host_ip(domain)
+    return {"domain": domain, "ip": ip, "geo": _geo_of_ip(ip, "US")}
+
+
+def _latest_jtl_file() -> Optional[Path]:
+    if not RESULTS_DIR.exists():
+        return None
+    files = sorted(RESULTS_DIR.glob("*.jtl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return files[0] if files else None
+
+
+@app.get("/api/loadtest/map-init")
+async def loadtest_map_init(user: dict = Depends(require_perm("status", write=False))):
+    is_viewer = user.get("role") == "viewer"
+    nodes_cfg = load_config().get("nodes", {})
+    nodes_out = []
+    for key, cfg in nodes_cfg.items():
+        st = state_of(key)
+        host = cfg.get("host", "")
+        region = cfg.get("region", "—")
+        geo = await asyncio.to_thread(_geo_of_ip, host, region)
+        nodes_out.append({
+            "key": key,
+            "host": host,
+            "region": region,
+            "online": st.online,
+            "enabled": bool(cfg.get("enabled", True)),
+            "geo": geo,
+        })
+
+    targets_out = []
+    for k, v in load_targets().get("targets", {}).items():
+        domain = v.get("domain", "")
+        dst = await asyncio.to_thread(_resolve_dst_info, domain)
+        targets_out.append({
+            "key": k,
+            "domain": domain,
+            "ip": dst["ip"],
+            "plan": v.get("plan", ""),
+            "status": v.get("status", ""),
+            "geo": dst["geo"],
+        })
+
+    proxies_out = []
+    if not is_viewer or has_perm(user, "status"):
+        for ph in await asyncio.to_thread(_load_proxy_hosts):
+            ip = await asyncio.to_thread(_resolve_host_ip, ph)
+            geo = await asyncio.to_thread(_geo_of_ip, ip, "")
+            proxies_out.append({"ip": ip, "region": geo.get("country") or "—", "geo": geo})
+            if len(proxies_out) >= 60:
+                break
+
+    latest_jtl = await asyncio.to_thread(_latest_jtl_file)
+    lt = await asyncio.to_thread(loadtest_status)
+    return {
+        "master": {
+            "ip": MASTER_IP,
+            "geo": await asyncio.to_thread(_geo_of_ip, MASTER_IP, "HK"),
+        },
+        "nodes": nodes_out,
+        "targets": targets_out,
+        "proxies": proxies_out,
+        "loadtest": lt,
+        "latest_stem": latest_jtl.stem if latest_jtl else "",
+    }
+
+
+@app.get("/api/loadtest/replay")
+async def loadtest_replay(
+    stem: str = "",
+    limit: int = 120,
+    _=Depends(require_perm("status", write=False)),
+):
+    limit = max(1, min(limit, 200))
+    if stem:
+        jtl_path = _result_path(stem)
+    else:
+        jtl_path = await asyncio.to_thread(_latest_jtl_file)
+        if not jtl_path:
+            return {"ok": True, "stem": "", "meta": {}, "items": []}
+
+    meta_path = RESULTS_DIR / f"{jtl_path.stem}.meta.json"
+    meta = {}
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+
+    status_ctx = {
+        "domain": meta.get("domain", ""),
+        "plan": meta.get("plan", "oneshot.jmx"),
+        "nodes": meta.get("nodes", []),
+        "node_ips": meta.get("node_ips", {}),
+        "node_regions": meta.get("node_regions", {}),
+        "proxy": meta.get("proxy", False),
+        "proxy_host": meta.get("proxy_host", ""),
+        "proxy_pool": meta.get("proxy_pool", []),
+    }
+    node_map = load_config().get("nodes", {})
+    proxy_hosts = await asyncio.to_thread(_load_proxy_hosts)
+    dst_info = await asyncio.to_thread(_resolve_dst_info, status_ctx["domain"])
+
+    def _read_rows():
+        out = []
+        with open(jtl_path, encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.DictReader(f)
+            for idx, row in enumerate(reader):
+                if idx >= limit:
+                    break
+                out.append(_extract_jtl_event(row, idx, status_ctx, node_map, proxy_hosts, dst_info))
+        return out
+
+    items = await asyncio.to_thread(_read_rows)
+    return {"ok": True, "stem": jtl_path.stem, "meta": meta, "items": items}
+
+
+@app.get("/api/loadtest/stream")
+async def loadtest_stream(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登入")
+    if not has_perm(user, "status", write=False):
+        raise HTTPException(status_code=403, detail="沒有即時壓測狀態檢視權限")
+
+    async def event_gen():
+        cur_jtl: Optional[Path] = None
+        file_pos = 0
+        headers: list[str] = []
+        row_idx = 0
+        total_cnt = 0
+        err_cnt = 0
+        ms_sum = 0
+        last_tick = 0.0
+        last_keepalive = 0.0
+        rate_window: deque[tuple[float, int]] = deque()
+
+        while True:
+            if await request.is_disconnected():
+                return
+
+            lt = await asyncio.to_thread(loadtest_status)
+            state = lt.get("state", "idle")
+            jtl_name = (lt.get("jtl") or "").strip()
+            jtl_path = (RESULTS_DIR / jtl_name) if jtl_name else None
+
+            if jtl_path and jtl_path != cur_jtl:
+                cur_jtl = jtl_path
+                file_pos = 0
+                headers = []
+                row_idx = 0
+                total_cnt = 0
+                err_cnt = 0
+                ms_sum = 0
+                rate_window.clear()
+
+            new_rows: list[dict] = []
+            if cur_jtl and cur_jtl.exists():
+                def _tail():
+                    nonlocal file_pos, headers
+                    rows_read = []
+                    with open(cur_jtl, "r", encoding="utf-8", errors="replace", newline="") as f:
+                        f.seek(file_pos)
+                        chunk = f.read()
+                        file_pos = f.tell()
+                    if not chunk:
+                        return rows_read
+                    lines = chunk.splitlines()
+                    if not headers and lines:
+                        headers = next(csv.reader([lines[0]]))
+                        lines = lines[1:]
+                    if not headers:
+                        return rows_read
+                    for parsed in csv.reader(lines):
+                        if len(parsed) < len(headers):
+                            continue
+                        rows_read.append(dict(zip(headers, parsed)))
+                    return rows_read
+
+                new_rows = await asyncio.to_thread(_tail)
+
+            now = time.time()
+            if new_rows:
+                node_map = load_config().get("nodes", {})
+                proxy_hosts = await asyncio.to_thread(_load_proxy_hosts)
+                dst_info = await asyncio.to_thread(_resolve_dst_info, lt.get("domain", ""))
+
+                batch_n = len(new_rows)
+                for r in new_rows:
+                    total_cnt += 1
+                    if (r.get("success") or "").strip().lower() != "true":
+                        err_cnt += 1
+                    try:
+                        ms_sum += int(r.get("elapsed") or 0)
+                    except ValueError:
+                        pass
+
+                rate_window.append((now, batch_n))
+                while rate_window and now - rate_window[0][0] > 3.0:
+                    rate_window.popleft()
+
+                # 1 request = 1 arc when <= 20 per 0.2s tick; otherwise sample evenly with weight
+                max_emit = 20
+                step = max(1, batch_n // max_emit) if batch_n > max_emit else 1
+                emitted = 0
+                for offset, r in enumerate(new_rows):
+                    cur_idx = row_idx + offset
+                    if offset % step == 0 and emitted < max_emit:
+                        evt = await asyncio.to_thread(
+                            _extract_jtl_event, r, cur_idx, lt, node_map, proxy_hosts, dst_info
+                        )
+                        if step > 1:
+                            evt["weight"] = step
+                        yield f"event: req\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                        emitted += 1
+                row_idx += batch_n
+
+            if now - last_tick >= 0.5:
+                last_tick = now
+                while rate_window and now - rate_window[0][0] > 3.0:
+                    rate_window.popleft()
+                span = max(0.5, now - rate_window[0][0]) if rate_window else 1.0
+                rps = round(sum(c for _, c in rate_window) / span, 1) if rate_window else 0.0
+                dst_info = await asyncio.to_thread(_resolve_dst_info, lt.get("domain", "")) if lt.get("domain") else None
+                tick_payload = {
+                    "loadtest": lt,
+                    "total": total_cnt or lt.get("requests") or 0,
+                    "errors": err_cnt,
+                    "rps": rps,
+                    "avg_ms": round(ms_sum / total_cnt) if total_cnt else 0,
+                    "dst": dst_info,
+                }
+                yield f"event: tick\ndata: {json.dumps(tick_payload, ensure_ascii=False)}\n\n"
+            elif now - last_keepalive >= 10.0:
+                last_keepalive = now
+                yield ": keepalive\n\n"
+
+            await asyncio.sleep(0.2 if state == "running" else 1.0)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------------------------------------------------------------- 報告下載

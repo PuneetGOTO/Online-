@@ -4,6 +4,7 @@
 .web_token
 config/credentials.json
 config/users.json
+config/geo_cache.json
 *.pem
 *.key
 
