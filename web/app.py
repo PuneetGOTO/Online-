@@ -2190,6 +2190,24 @@ async def delete_target(
 
 # ---------------------------------------------------------------- 對接端點
 
+def _drop_nodes_by_host(nodes: dict, host: str) -> list[str]:
+    """移除同一台機器的舊紀錄。
+
+    雲端機器銷毀後 IP 會被回收，新批次開到同一個 IP 時若只新增紀錄，
+    清單會出現兩張指向同一台機器的卡片；而且舊卡片因為新機器在同一個 IP
+    上回應，會誤顯示為在線。所以登記前先清掉同 host 的舊紀錄。
+    """
+    removed: list[str] = []
+    for old_key, old_cfg in list(nodes.items()):
+        if old_cfg.get("host") == host:
+            nodes.pop(old_key, None)
+            STATE.pop(old_key, None)
+            OFFLINE_SINCE.pop(old_key, None)
+            drop_cred(old_key)
+            removed.append(old_key)
+    return removed
+
+
 def _hook_node_key(host: str, name: str) -> str:
     """由機器名稱與 IP 產生合法且好認的節點 key。"""
     slug = re.sub(r"[^A-Za-z0-9]+", "-", name or "").strip("-").lower()[:18]
@@ -2224,6 +2242,11 @@ async def ecs_hook(body: EcsHookBody, request: Request):
         if not 1 <= srv.max_threads <= 10000:
             skipped.append({"host": host, "reason": "執行緒上限不正確"})
             continue
+
+        replaced = _drop_nodes_by_host(nodes, host)
+        if replaced:
+            audit("HOOK-REPLACE", request.client.host if request.client else "-",
+                  f"{host} 由 {'/'.join(replaced)} 改為新批次 {srv.name or '-'}")
 
         key = _hook_node_key(host, srv.name)
         suffix = 2
@@ -2380,6 +2403,10 @@ async def join_hook(body: JoinBody, request: Request):
 
     config = load_config()
     nodes = config.setdefault("nodes", {})
+    replaced = _drop_nodes_by_host(nodes, host)
+    if replaced:
+        audit("HOOK-REPLACE", host, f"由 {'/'.join(replaced)} 改為自註冊 {body.name or '-'}")
+
     key = _hook_node_key(host, body.name)
     suffix = 2
     while key in nodes and nodes[key].get("host") != host:

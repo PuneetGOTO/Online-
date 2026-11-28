@@ -505,7 +505,7 @@ function renderNodes(nodes, job) {
       <article class="${classes.join(' ')}">
         <div class="node-head">
           <span class="dot ${node.online ? 'online' : 'offline'}"></span>
-          <span class="node-name">${esc(node.key)}</span>
+          <span class="node-name" title="${esc(node.key)}">${esc(node.key)}</span>
           <span class="region">${esc(node.region)}</span>
           ${writable ? `<label class="switch" title="${node.enabled ? '已啟用' : '已停用'}">
             <input type="checkbox" data-act="toggle" data-key="${esc(node.key)}" ${node.enabled ? 'checked' : ''}>

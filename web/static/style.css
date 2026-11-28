@@ -1064,6 +1064,11 @@ html, body {
   font-weight: 650;
   font-size: 15px;
   letter-spacing: -0.1px;
+  min-width: 0;
+  /* 節點 key 很長，收成單行加省略號，完整值放在 title */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .region {
   font-family: 'JetBrains Mono', monospace;
@@ -1075,6 +1080,9 @@ html, body {
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
   color: var(--accent);
+  /* 節點名稱很長時不可被壓縮，否則「雲端」會變成一字一行 */
+  flex: none;
+  white-space: nowrap;
 }
 .dot {
   width: 8px;
