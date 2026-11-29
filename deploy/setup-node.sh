@@ -11,7 +11,17 @@ JMETER_VER="5.6.3"
 JMETER_HOME="/opt/jmeter"
 RMI_PORT="1099"
 RMI_LOCAL_PORT="4000"
-HEAP="${JMETER_HEAP:--Xms1g -Xmx4g}"
+# JVM 堆積依實際記憶體自動調整（未明確指定 JMETER_HEAP 時）：
+# 取記憶體的 1/4，下限 2g、上限 16g。小機器不會被撐爆，大機器不會被 4g 卡住。
+if [ -n "${JMETER_HEAP:-}" ]; then
+  HEAP="$JMETER_HEAP"
+else
+  MEM_G=$(free -g | awk '/^Mem:/{print $2}')
+  HEAP_G=$(( ${MEM_G:-4} / 4 ))
+  [ "$HEAP_G" -lt 2 ] && HEAP_G=2
+  [ "$HEAP_G" -gt 16 ] && HEAP_G=16
+  HEAP="-Xms${HEAP_G}g -Xmx${HEAP_G}g"
+fi
 
 c_ok()   { printf '\033[32m[ OK ]\033[0m %s\n' "$*"; }
 c_info() { printf '\033[36m[ .. ]\033[0m %s\n' "$*"; }
