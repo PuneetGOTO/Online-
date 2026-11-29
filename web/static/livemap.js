@@ -1,5 +1,5 @@
 /* ================================================================
-   3D Cyber Globe Live Load-Test Visualizer (Zero Dependencies)
+   3D Globe for Live Load-Test Telemetry
    ================================================================ */
 (() => {
   const DEG = Math.PI / 180;
@@ -17,51 +17,10 @@
     return NODE_PALETTE[h % NODE_PALETTE.length];
   }
 
-  function mixRgb(a, b, t) {
-    return [0, 1, 2].map((i) => Math.round(a[i] * (1 - t) + b[i] * t));
-  }
-
   function lighten(c, amt) {
     const d = amt == null ? 70 : amt;
     return c.map((v) => Math.min(255, v + d));
   }
-
-  // 簡化世界陸塊多邊形 [lon, lat]
-  const LANDMASSES = [
-    // North America
-    [[-168,66],[-162,71],[-140,70],[-125,71],[-110,73],[-95,70],[-82,66],[-78,52],[-64,60],[-55,52],[-60,46],[-70,42],[-76,35],[-81,25],[-83,30],[-90,29],[-97,26],[-96,19],[-87,21],[-84,11],[-78,8],[-80,9],[-85,11],[-92,15],[-105,20],[-110,24],[-117,32],[-124,41],[-124,49],[-135,57],[-152,60],[-165,61]],
-    // Greenland
-    [[-52,60],[-43,60],[-34,68],[-20,76],[-25,82],[-50,82],[-68,76],[-54,68]],
-    // South America
-    [[-78,9],[-72,12],[-62,10],[-50,1],[-35,-6],[-38,-14],[-41,-22],[-48,-28],[-54,-34],[-62,-40],[-67,-47],[-69,-55],[-74,-53],[-73,-42],[-71,-30],[-70,-18],[-77,-12],[-81,-5],[-79,2]],
-    // UK & Ireland
-    [[-6,50],[-5,54],[-6,58],[-2,58],[1,53],[1,51]],
-    [[-10,52],[-9,55],[-6,55],[-6,52]],
-    // Europe + Scandinavia
-    [[-9,37],[-9,43],[-2,43],[-4,48],[2,51],[8,54],[8,58],[5,61],[14,68],[24,71],[31,70],[28,60],[22,60],[18,59],[13,56],[19,54],[24,55],[29,46],[28,41],[24,38],[22,40],[18,40],[16,38],[12,42],[14,45],[9,44],[4,43],[-1,38],[-5,36]],
-    // Africa
-    [[-6,36],[10,37],[12,33],[24,32],[32,31],[35,26],[43,12],[51,12],[48,4],[41,-2],[40,-11],[35,-20],[32,-27],[26,-34],[18,-35],[15,-26],[12,-15],[12,-6],[9,4],[3,6],[-7,5],[-17,15],[-16,23],[-10,31]],
-    // Madagascar
-    [[44,-25],[47,-25],[50,-15],[49,-12],[45,-16],[44,-21]],
-    // Middle East + Eurasia + Russia + South/East Asia
-    [[28,41],[41,42],[44,44],[52,47],[52,55],[60,62],[70,68],[85,73],[105,76],[130,72],[160,69],[178,66],[168,60],[160,55],[157,51],[142,54],[140,46],[135,43],[129,40],[126,35],[129,35],[126,38],[122,40],[118,39],[122,37],[120,34],[122,31],[120,25],[114,22],[108,21],[109,13],[104,10],[100,13],[103,2],[100,6],[97,16],[91,22],[85,19],[80,10],[77,8],[73,18],[68,23],[61,25],[56,26],[50,29],[48,25],[56,22],[54,17],[44,13],[40,21],[35,28],[35,34],[32,36],[27,38]],
-    // Japan
-    [[130,32],[132,34],[136,35],[140,36],[141,41],[145,44],[141,45],[139,39],[135,36],[131,34]],
-    // Taiwan
-    [[120.1,22.0],[121.0,21.9],[121.9,25.0],[121.4,25.2],[120.3,24.0]],
-    // Philippines
-    [[120,14],[122,18],[123,14],[126,8],[124,6],[122,10]],
-    // Sumatra / Java / Borneo
-    [[95,5],[99,3],[105,-5],[104,-6],[99,-1],[96,2]],
-    [[105,-6],[114,-8],[114,-7],[106,-6]],
-    [[109,1],[116,6],[118,4],[116,-3],[110,-3]],
-    // New Guinea
-    [[132,-2],[141,-3],[150,-10],[146,-9],[138,-8],[132,-4]],
-    // Australia
-    [[114,-22],[122,-17],[131,-12],[136,-12],[136,-15],[141,-16],[142,-11],[146,-18],[153,-26],[151,-34],[147,-38],[139,-36],[132,-32],[122,-34],[115,-34],[114,-27]],
-    // New Zealand
-    [[167,-46],[172,-44],[178,-38],[174,-35],[172,-41],[166,-45]],
-  ];
 
   const DEMO_DIRECT_NODES = [
     { key: 'hk-01', host: '43.154.12.88', region: 'HK', geo: { lat: 22.319, lon: 114.169, city: 'Hong Kong', country: 'HK' } },
@@ -104,22 +63,43 @@
     return [c * Math.sin(lam), Math.sin(phi), c * Math.cos(lam)];
   }
 
-  function slerpVec(a, b, t) {
-    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    dot = Math.max(-1, Math.min(1, dot));
-    const omega = Math.acos(dot);
-    if (omega < 0.0005) return a;
-    const sinO = Math.sin(omega);
-    const s0 = Math.sin((1 - t) * omega) / sinO;
-    const s1 = Math.sin(t * omega) / sinO;
-    return [
-      a[0] * s0 + b[0] * s1,
-      a[1] * s0 + b[1] * s1,
-      a[2] * s0 + b[2] * s1,
-    ];
+  const VIEW = { yaw: -1.88, pitch: 0.32, zoom: 1 };
+  const TAU = 2 * Math.PI;
+  const DIRECT = [88, 218, 252];
+  const PROXY = [185, 151, 255];
+  const ERROR = [255, 124, 153];
+  const TARGET = [255, 201, 120];
+  const IDLE = [120, 149, 173];
+
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
+  const rgba = (rgb, alpha) => `rgba(${rgb.join(',')},${clamp(alpha, 0, 1)})`;
+
+  function drawCircle(ctx, x, y, radius) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TAU);
   }
 
-  class CyberGlobe {
+  function routeGeometry(a, b) {
+    const cos = clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1);
+    const angle = Math.acos(cos);
+    let tangent = b.map((value, i) => value - a[i] * cos);
+    let length = Math.hypot(...tangent);
+    if (length < 0.00001) {
+      tangent = Math.abs(a[1]) < 0.9 ? [-a[2], 0, a[0]] : [0, a[2], -a[1]];
+      length = Math.hypot(...tangent);
+    }
+    return { a, b, tangent: tangent.map((value) => value / length), angle };
+  }
+
+  function routePoint(route, fraction) {
+    if (fraction >= 1) return route.b;
+    const cos = Math.cos(route.angle * fraction);
+    const sin = Math.sin(route.angle * fraction);
+    return route.a.map((value, i) => value * cos + route.tangent[i] * sin);
+  }
+
+  class LiveGlobe {
     constructor() {
       this.active = false;
       this.rafId = null;
@@ -129,32 +109,22 @@
       this.replayIdx = 0;
       this.replayItems = [];
 
-      this.yaw = -1.65;
-      this.pitch = 0.34;
-      this.zoom = 1.0;
-      this.autoRotate = true;
+      this.yaw = VIEW.yaw;
+      this.pitch = VIEW.pitch;
+      this.zoom = VIEW.zoom;
+      this.goalZoom = VIEW.zoom;
+      this.motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.autoRotate = !this.motionPreference.matches;
       this.showLabels = true;
       this.focusTween = null;
-
-      this.dragging = false;
-      this.dragX = 0;
-      this.dragY = 0;
-
-      this.stars = [];
-      for (let i = 0; i < 185; i += 1) {
-        this.stars.push({
-          x: Math.random(),
-          y: Math.random(),
-          r: 0.5 + Math.random() * 1.4,
-          phase: Math.random() * Math.PI * 2,
-          speed: 0.6 + Math.random() * 1.6,
-        });
-      }
+      this.pointer = null;
+      this.velocity = [0, 0];
+      this.interactiveUntil = 0;
 
       this.arcs = [];
       this.ripples = [];
       this.callouts = [];
-      this.stacks = new Map(); // key -> {lat, lon, mode, energy, region, ip, lastTs}
+      this.stacks = new Map(); // Configured nodes and recent traffic sources
       this.ipStats = new Map(); // ip -> {ip, region, mode, total, ok, sumMs, lat, lon, lastTs}
       this.feedRows = [];
       this.targetMarker = null;
@@ -176,52 +146,80 @@
       this.ctx = this.canvas.getContext('2d');
       this.bound = true;
 
-      // Pointer drag
+      this.earth = new window.LiveMapEarth(document.getElementById('globe-earth'));
+      this.rotBtn = document.getElementById('lm-toggle-rotate');
+      this.lblBtn = document.getElementById('lm-toggle-labels');
+      this.syncToggles();
+      this.motionPreference.addEventListener('change', ({ matches }) => {
+        if (matches) {
+          this.autoRotate = false;
+          this.velocity = [0, 0];
+          this.syncToggles();
+        }
+      });
+
       this.canvas.addEventListener('pointerdown', (e) => {
-        this.dragging = true;
-        this.dragX = e.clientX;
-        this.dragY = e.clientY;
+        if (!e.isPrimary || e.button !== 0) return;
+        this.pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
         this.focusTween = null;
+        this.velocity = [0, 0];
         this.canvas.setPointerCapture(e.pointerId);
       });
       this.canvas.addEventListener('pointermove', (e) => {
-        if (!this.dragging) return;
-        const dx = e.clientX - this.dragX;
-        const dy = e.clientY - this.dragY;
-        this.dragX = e.clientX;
-        this.dragY = e.clientY;
-        this.yaw += dx * 0.0055;
-        this.pitch = Math.max(-1.15, Math.min(1.15, this.pitch + dy * 0.0055));
+        const pointer = this.pointer;
+        if (!pointer || pointer.id !== e.pointerId) return;
+        const dx = (e.clientX - pointer.x) * 0.0055;
+        const dy = (e.clientY - pointer.y) * 0.0055;
+        const dt = Math.max(16, e.timeStamp - pointer.time) / 1000;
+        this.yaw = wrap(this.yaw + dx);
+        this.pitch = clamp(this.pitch + dy, -1.35, 1.35);
+        this.velocity = [clamp(dx / dt, -3, 3), clamp(dy / dt, -3, 3)];
+        this.pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
       });
-      const stopDrag = () => { this.dragging = false; };
-      this.canvas.addEventListener('pointerup', stopDrag);
-      this.canvas.addEventListener('pointercancel', stopDrag);
+      this.canvas.addEventListener('lostpointercapture', (e) => {
+        if (this.pointer?.id !== e.pointerId) return;
+        if (e.timeStamp - this.pointer.time > 90 || this.motionPreference.matches) this.velocity = [0, 0];
+        this.pointer = null;
+        this.interactiveUntil = performance.now() / 1000 + 2.2;
+      });
 
       this.canvas.addEventListener('wheel', (e) => {
+        if (e.ctrlKey || e.metaKey) return;
         e.preventDefault();
-        const factor = e.deltaY > 0 ? 0.92 : 1.08;
-        this.zoom = Math.max(0.72, Math.min(1.85, this.zoom * factor));
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        this.adjustZoom(Math.exp(clamp(-delta * 0.0015, -0.22, 0.22)));
       }, { passive: false });
-
-      this.canvas.addEventListener('dblclick', () => {
-        this.focusTween = { yaw: -1.65, pitch: 0.34, zoom: 1.0, t: 0 };
+      this.canvas.addEventListener('dblclick', () => this.resetView());
+      this.canvas.addEventListener('keydown', (e) => {
+        const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (direction) {
+          const view = this.focusTween || this;
+          this.moveCamera(view.yaw + direction[0] * 0.18, view.pitch + direction[1] * 0.18, this.goalZoom, 0.27);
+        } else if (e.key === '+' || e.key === '=') {
+          this.adjustZoom(1.16);
+        } else if (e.key === '-') {
+          this.adjustZoom(1 / 1.16);
+        } else if (e.key === 'Home' || e.key === '0') {
+          this.resetView();
+        } else {
+          return;
+        }
+        e.preventDefault();
       });
 
-      // Controls
-      const rotBtn = document.getElementById('lm-toggle-rotate');
-      if (rotBtn) {
-        rotBtn.addEventListener('click', () => {
-          this.autoRotate = !this.autoRotate;
-          rotBtn.classList.toggle('active', this.autoRotate);
-        });
-      }
-      const lblBtn = document.getElementById('lm-toggle-labels');
-      if (lblBtn) {
-        lblBtn.addEventListener('click', () => {
-          this.showLabels = !this.showLabels;
-          lblBtn.classList.toggle('active', this.showLabels);
-        });
-      }
+      document.getElementById('lm-zoom-in').addEventListener('click', () => this.adjustZoom(1.18));
+      document.getElementById('lm-zoom-out').addEventListener('click', () => this.adjustZoom(1 / 1.18));
+      document.getElementById('lm-reset-view').addEventListener('click', () => this.resetView());
+      this.rotBtn.addEventListener('click', () => {
+        this.autoRotate = !this.autoRotate;
+        this.interactiveUntil = 0;
+        this.syncToggles();
+      });
+      this.lblBtn.addEventListener('click', () => {
+        this.showLabels = !this.showLabels;
+        this.syncToggles();
+      });
+
       const fsBtn = document.getElementById('lm-btn-fullscreen');
       if (fsBtn) {
         fsBtn.addEventListener('click', () => {
@@ -248,7 +246,11 @@
       document.querySelectorAll('.lm-tab').forEach((tab) => {
         tab.addEventListener('click', () => {
           const target = tab.dataset.lmtab;
-          document.querySelectorAll('.lm-tab').forEach((t) => t.classList.toggle('active', t === tab));
+          document.querySelectorAll('.lm-tab').forEach((t) => {
+            t.classList.toggle('active', t === tab);
+            t.setAttribute('aria-pressed', String(t === tab));
+          });
+          document.getElementById('lm-feed-columns').classList.toggle('hidden', target !== 'feed');
           document.getElementById('lm-feed-list').classList.toggle('hidden', target !== 'feed');
           document.getElementById('lm-ip-list').classList.toggle('hidden', target !== 'ips');
         });
@@ -268,29 +270,66 @@
       }
     }
 
+    syncToggles() {
+      this.rotBtn.classList.toggle('active', this.autoRotate);
+      this.rotBtn.setAttribute('aria-pressed', String(this.autoRotate));
+      this.lblBtn.classList.toggle('active', this.showLabels);
+      this.lblBtn.setAttribute('aria-pressed', String(this.showLabels));
+    }
+
+    adjustZoom(multiplier) {
+      this.goalZoom = clamp(this.goalZoom * multiplier, 0.72, 1.70);
+      if (this.focusTween) this.focusTween.zoom = this.goalZoom;
+    }
+
+    moveCamera(yaw, pitch, zoom, duration = 0.85) {
+      const now = performance.now() / 1000;
+      this.velocity = [0, 0];
+      this.goalZoom = zoom;
+      const endPitch = clamp(pitch, -1.43, 1.43);
+      if (this.motionPreference.matches) {
+        this.yaw = wrap(yaw);
+        this.pitch = endPitch;
+        this.zoom = zoom;
+        this.focusTween = null;
+        return;
+      }
+      this.interactiveUntil = now + duration + 2.2;
+      this.focusTween = {
+        yaw: this.yaw + wrap(yaw - this.yaw),
+        pitch: endPitch,
+        zoom,
+        fromYaw: this.yaw,
+        fromPitch: this.pitch,
+        fromZoom: this.zoom,
+        started: now,
+        duration,
+      };
+    }
+
+    resetView() {
+      this.moveCamera(VIEW.yaw, VIEW.pitch, VIEW.zoom);
+    }
+
     focusOn(lat, lon) {
       this.autoRotate = false;
-      const rotBtn = document.getElementById('lm-toggle-rotate');
-      if (rotBtn) rotBtn.classList.remove('active');
-      this.focusTween = {
-        yaw: -lon * DEG,
-        pitch: Math.max(-1.1, Math.min(1.1, lat * DEG)),
-        zoom: this.zoom,
-        t: 0,
-      };
+      this.syncToggles();
+      this.moveCamera(-lon * DEG, lat * DEG, this.goalZoom);
     }
 
     async activate() {
       this.initDOM();
-      if (this.active) return;
+      if (this.active || !this.bound) return;
       this.active = true;
-      await this.fetchMapInit();
-      this.connectStream();
+      const activation = this.activation = new AbortController();
       this.startLoop();
+      await this.fetchMapInit(activation.signal);
+      if (!activation.signal.aborted) this.connectStream();
     }
 
     deactivate() {
       this.active = false;
+      this.activation?.abort();
       if (this.rafId) {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
@@ -300,24 +339,21 @@
       this.stopReplay();
     }
 
-    async fetchMapInit() {
+    async fetchMapInit(signal) {
       try {
-        const res = await fetch('/api/loadtest/map-init', { credentials: 'same-origin' });
+        const res = await fetch('/api/loadtest/map-init', { credentials: 'same-origin', signal });
         if (!res.ok) return;
         const data = await res.json();
+        if (signal.aborted) return;
         this.mapMeta = data;
-        // Seed surface stacks for known nodes so the globe isn't barren when idle
+        // Draw configured nodes even while the map is idle.
         (data.nodes || []).forEach((n) => {
           if (n.geo) {
             this.stacks.set(`node:${n.key}`, {
               lat: n.geo.lat,
               lon: n.geo.lon,
-              mode: n.online ? 'direct' : 'idle',
-              energy: n.online ? 0.45 : 0.15,
-              region: n.region || '—',
-              ip: n.host,
-              rgb: nodeColor(n.key),
-              lastTs: Date.now(),
+              fixed: true,
+              rgb: n.online ? nodeColor(n.key) : null,
             });
           }
         });
@@ -329,7 +365,7 @@
         }
         this.renderNodeLegend();
       } catch (err) {
-        console.warn('[livemap init]', err);
+        if (!signal.aborted) console.warn('[livemap init]', err);
       }
     }
 
@@ -342,10 +378,10 @@
         return;
       }
       el.innerHTML = nodes.map((node) => {
-        const c = nodeColor(node.key) || [100, 116, 139];
+        const c = (node.online && nodeColor(node.key)) || IDLE;
         const rgb = c.join(', ');
         const name = String(node.key || '').replace(/^bot-/, '');
-        return `<span class="lm-leg node" title="${node.key}"><i style="background:rgb(${rgb});box-shadow:0 0 8px rgb(${rgb})"></i> ${name}</span>`;
+        return `<span class="lm-leg" title="${escHtml(node.key)}"><i style="background:rgb(${rgb})"></i> ${escHtml(name)}</span>`;
       }).join('');
     }
 
@@ -395,7 +431,7 @@
       this.liveStats.mode = lt.state || 'idle';
       this.liveStats.plan = lt.plan || '—';
       this.liveStats.domain = lt.domain || '';
-      if (tick.total) this.liveStats.total = tick.total;
+      if (tick.total != null) this.liveStats.total = tick.total;
       if (tick.errors != null) this.liveStats.errors = tick.errors;
       if (tick.rps != null) this.liveStats.rps = tick.rps;
       if (tick.avg_ms != null) this.liveStats.avgMs = tick.avg_ms;
@@ -416,6 +452,13 @@
       this.callouts = [];
       this.feedRows = [];
       this.ipStats.clear();
+      for (const [key, stack] of this.stacks) {
+        if (!stack.fixed) this.stacks.delete(key);
+      }
+      this.targetMarker = null;
+      this.localRps = 0;
+      this.localPulseCount = 0;
+      this.pulseBucketTs = Date.now();
       this.liveStats.total = 0;
       this.liveStats.errors = 0;
       this.liveStats.rps = 0;
@@ -453,6 +496,9 @@
       this.liveStats.mode = 'demo';
       this.liveStats.plan = mode === 'proxy' ? 'oneshot-proxy.jmx' : 'oneshot.jmx';
       this.liveStats.domain = dst.domain;
+      const yaw = -dst.geo.lon * DEG;
+      const offset = clamp(wrap(this.yaw - yaw), -0.67, 0.67);
+      this.moveCamera(yaw + offset, dst.geo.lat * DEG * 0.76, VIEW.zoom, 1.1);
 
       let seq = 0;
       this.demoTimer = setInterval(() => {
@@ -484,6 +530,7 @@
           });
         }
       }, 220);
+      this.updateHud();
     }
 
     stopDemo() {
@@ -506,11 +553,13 @@
       this.stopDemo();
       this.stopReplay();
       const btn = document.getElementById('lm-btn-replay');
+      const replay = this.replayRequest = new AbortController();
       if (btn) btn.disabled = true;
       try {
-        const res = await fetch('/api/loadtest/replay?limit=120', { credentials: 'same-origin' });
+        const res = await fetch('/api/loadtest/replay?limit=120', { credentials: 'same-origin', signal: replay.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (replay.signal.aborted) return;
         if (!data.items || !data.items.length) {
           this.liveStats.mode = 'idle';
           this.updateHud();
@@ -532,13 +581,17 @@
           this.ingestEvent(item);
         }, 120);
       } catch (err) {
-        console.warn('[replay]', err);
+        if (!replay.signal.aborted) console.warn('[replay]', err);
       } finally {
-        if (btn) btn.disabled = false;
+        if (this.replayRequest === replay) {
+          this.replayRequest = null;
+          if (btn) btn.disabled = !this.mapMeta.latest_stem;
+        }
       }
     }
 
     stopReplay() {
+      this.replayRequest?.abort();
       if (this.replayTimer) {
         clearInterval(this.replayTimer);
         this.replayTimer = null;
@@ -580,49 +633,39 @@
       };
 
       const mode = evt.mode === 'proxy' ? 'proxy' : 'direct';
-      // 1 request = 1 arc (cap max active arcs for smooth 60fps)
-      if (this.arcs.length > 140) this.arcs.shift();
+      const sourceColor = mode === 'proxy' ? PROXY : nodeColor(evt.node) || DIRECT;
+      const color = evt.ok ? sourceColor : ERROR;
+      const started = performance.now() / 1000;
+      const from = latLonToVec(evt.src_geo.lat, evt.src_geo.lon);
+      const to = latLonToVec(evt.dst_geo.lat, evt.dst_geo.lon);
+      const route = routeGeometry(from, to);
+      if (this.arcs.length >= 90) this.arcs.shift();
       this.arcs.push({
-        a: latLonToVec(evt.src_geo.lat, evt.src_geo.lon),
-        b: latLonToVec(evt.dst_geo.lat, evt.dst_geo.lon),
-        t: 0,
-        speed: 0.015 + Math.random() * 0.008,
-        mode,
-        ok: Boolean(evt.ok),
-        rgb: nodeColor(evt.node),
-        alt: 0.22 + Math.random() * 0.22,
-        rippled: false,
+        ...route, color, started,
+        duration: 0.62 + route.angle * 0.34,
+        height: Math.min(0.34, route.angle * 0.15),
       });
 
-      // Surface telemetry stack pulse
-      const stackKey = evt.src_ip;
-      this.stacks.set(stackKey, {
-        lat: evt.src_geo.lat,
-        lon: evt.src_geo.lon,
-        mode: evt.ok ? mode : 'err',
-        energy: 1.0,
-        region: evt.src_region || '—',
-        ip: evt.src_ip,
-        rgb: nodeColor(evt.node),
-        lastTs: now,
+      // A repeat packet refreshes the existing source, including its recency.
+      this.stacks.delete(evt.src_ip);
+      this.stacks.set(evt.src_ip, {
+        lat: evt.src_geo.lat, lon: evt.src_geo.lon, rgb: color, started,
       });
       if (this.stacks.size > 160) {
-        const oldest = this.stacks.keys().next().value;
-        this.stacks.delete(oldest);
+        const oldest = [...this.stacks].find(([, stack]) => !stack.fixed);
+        if (oldest) this.stacks.delete(oldest[0]);
       }
 
-      // Floating IP callout badge on globe
       if (this.showLabels) {
-        const recentSame = this.callouts.find((c) => c.ip === evt.src_ip && c.life > 0.5);
-        if (!recentSame) {
-          if (this.callouts.length >= 8) this.callouts.shift();
+        const recent = this.callouts.find((label) => label.ip === evt.src_ip);
+        if (recent) {
+          recent.refreshed = started;
+          recent.color = color;
+        } else {
+          if (this.callouts.length >= 10) this.callouts.shift();
           this.callouts.push({
-            ip: evt.src_ip,
-            region: evt.src_region || '',
-            mode: evt.ok ? mode : 'err',
-            lat: evt.src_geo.lat,
-            lon: evt.src_geo.lon,
-            life: 1.0,
+            ip: evt.src_ip, region: evt.src_region || '', color, started, refreshed: started,
+            v: from,
           });
         }
       }
@@ -649,9 +692,7 @@
       this.feedRows.unshift(evt);
       if (this.feedRows.length > 70) this.feedRows.length = 70;
 
-      this.renderFeed();
-      this.renderIpList();
-      this.updateHud();
+      this.feedDirty = true;
     }
 
     updateHud() {
@@ -675,7 +716,7 @@
           idle: ['待機監聽中', ''],
         };
         const [label, cls] = map[m] || ['待機監聽中', ''];
-        pill.textContent = label;
+        if (pill.textContent !== label) pill.textContent = label;
         pill.className = 'chip ' + cls;
       }
       if (modeEl) {
@@ -685,14 +726,14 @@
       }
       if (targetEl) {
         const tm = this.targetMarker;
-        targetEl.textContent = tm
+        const target = tm
           ? `目標：${tm.domain}${tm.ip ? ' (' + tm.ip + ')' : ''}`
           : (this.liveStats.domain ? `目標：${this.liveStats.domain}` : '等待壓測目標連線…');
+        if (targetEl.textContent !== target) targetEl.textContent = target;
+        targetEl.title = target;
       }
       if (rpsEl) {
-        const shownRps = (!this.demoTimer && !this.replayTimer && this.liveStats.rps)
-          ? Math.round(this.liveStats.rps)
-          : this.localRps;
+        const shownRps = this.demoTimer || this.replayTimer ? this.localRps : Math.round(this.liveStats.rps);
         rpsEl.textContent = shownRps.toLocaleString('zh-TW');
       }
       if (totalEl) totalEl.textContent = this.liveStats.total.toLocaleString('zh-TW');
@@ -704,7 +745,7 @@
       const box = document.getElementById('lm-feed-list');
       if (!box) return;
       if (!this.feedRows.length) {
-        box.innerHTML = '<div class="lm-empty">尚無請求軌跡。發起壓測或點擊「預覽模擬」即可即時觀看每條發送 IP 軌跡。</div>';
+        box.innerHTML = '<div class="lm-empty">尚無請求軌跡。開始壓測或點擊「預覽模擬」後，即可在這裡查看。</div>';
         return;
       }
       box.innerHTML = this.feedRows.map((r) => {
@@ -717,10 +758,10 @@
           <div class="lm-feed-row">
             <span class="lm-time mono">${escHtml(r.ts || '')}</span>
             ${modeTag}
-            <span class="lm-ip mono">${escHtml(r.src_ip)}</span>
+            <span class="lm-ip mono" title="${escHtml(r.src_ip)}">${escHtml(r.src_ip)}</span>
             <span class="lm-reg">${escHtml(r.src_region || '—')}</span>
             <span class="lm-code mono ${statusCls}">${escHtml(r.code || '200')}</span>
-            <span class="lm-ms mono">${r.ms != null ? r.ms + 'ms' : '—'}</span>
+            <span class="lm-ms mono">${r.ms != null ? escHtml(r.ms) + 'ms' : '—'}</span>
           </div>`;
       }).join('');
     }
@@ -751,391 +792,287 @@
       }).join('');
     }
 
-    project(vec, cx, cy, R, altitude = 1.0) {
-      const cyaw = Math.cos(this.yaw);
-      const syaw = Math.sin(this.yaw);
-      const cpitch = Math.cos(this.pitch);
-      const spitch = Math.sin(this.pitch);
-
-      // Rotate around Y (yaw)
-      const x1 = vec[0] * cyaw + vec[2] * syaw;
-      const y1 = vec[1];
-      const z1 = -vec[0] * syaw + vec[2] * cyaw;
-
-      // Rotate around X (pitch)
-      const y2 = y1 * cpitch - z1 * spitch;
-      const z2 = y1 * spitch + z1 * cpitch;
-
-      const scale = R * altitude;
-      return {
-        x: cx + x1 * scale,
-        y: cy - y2 * scale,
-        z: z2,
-      };
+    project(vec, frame, altitude = 1) {
+      const { cx, cy, radius, rotation: [cyaw, syaw, spitch, cpitch] } = frame;
+      const x = vec[0] * cyaw + vec[2] * syaw;
+      const z = -vec[0] * syaw + vec[2] * cyaw;
+      const scale = radius * altitude;
+      const px = x * scale;
+      const py = (z * spitch - vec[1] * cpitch) * scale;
+      const depth = vec[1] * spitch + z * cpitch;
+      return { x: cx + px, y: cy + py, z: depth, visible: depth >= 0 || px * px + py * py > radius * radius };
     }
 
     startLoop() {
-      const step = () => {
+      this.lastFrame = null;
+      const step = (timestamp) => {
         if (!this.active) return;
-        this.draw();
+        const now = timestamp / 1000;
+        const dt = Math.min(0.05, Math.max(0, now - (this.lastFrame ?? now)));
+        this.lastFrame = now;
+        if (this.feedDirty) {
+          this.feedDirty = false;
+          this.renderFeed();
+          this.renderIpList();
+          this.updateHud();
+        }
+        this.draw(now, dt);
         this.rafId = requestAnimationFrame(step);
       };
       this.rafId = requestAnimationFrame(step);
     }
 
-    draw() {
-      const canvas = this.canvas;
-      const ctx = this.ctx;
-      if (!canvas || !ctx) return;
+    updateCamera(now, dt) {
+      if (this.focusTween) {
+        const t = this.focusTween;
+        const progress = clamp((now - t.started) / t.duration, 0, 1);
+        const ease = progress * progress * (3 - 2 * progress);
+        this.yaw = wrap(t.fromYaw + (t.yaw - t.fromYaw) * ease);
+        this.pitch = t.fromPitch + (t.pitch - t.fromPitch) * ease;
+        this.zoom = t.fromZoom + (t.zoom - t.fromZoom) * ease;
+        if (progress === 1) this.focusTween = null;
+        return;
+      }
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.zoom = this.motionPreference.matches
+        ? this.goalZoom
+        : this.zoom + (this.goalZoom - this.zoom) * (1 - Math.exp(-dt * 14));
+      if (Math.abs(this.goalZoom - this.zoom) < 0.0005) this.zoom = this.goalZoom;
+      if (this.pointer) return;
+      const [dx, dy] = this.velocity;
+      if (Math.abs(dx) + Math.abs(dy) > 0.005) {
+        this.yaw = wrap(this.yaw + dx * dt);
+        this.pitch = clamp(this.pitch + dy * dt, -1.43, 1.43);
+        this.velocity = this.velocity.map((v) => v * Math.exp(-dt * 8.5));
+      } else if (this.autoRotate && now >= this.interactiveUntil) {
+        const ease = clamp((now - this.interactiveUntil) * 1.8, 0, 1);
+        this.yaw = wrap(this.yaw + dt * 0.074 * ease);
+      }
+    }
+
+    draw(now, dt) {
+      const { canvas, ctx } = this;
+      if (!ctx) return;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
-      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-        canvas.width = Math.floor(w * dpr);
-        canvas.height = Math.floor(h * dpr);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const pixelW = Math.round(w * dpr);
+      const pixelH = Math.round(h * dpr);
+      if (canvas.width !== pixelW || canvas.height !== pixelH) {
+        canvas.width = pixelW;
+        canvas.height = pixelH;
       }
-
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const now = performance.now() * 0.001;
+      ctx.clearRect(0, 0, w, h);
 
-      if (this.focusTween) {
-        this.focusTween.t += 0.08;
-        this.yaw += (this.focusTween.yaw - this.yaw) * 0.14;
-        this.pitch += (this.focusTween.pitch - this.pitch) * 0.14;
-        if (this.focusTween.t >= 1.5) this.focusTween = null;
-      } else if (this.autoRotate && !this.dragging) {
-        this.yaw += 0.0018;
-      }
+      this.updateCamera(now, dt);
+      const frame = {
+        cx: w / 2,
+        cy: h / 2,
+        radius: Math.min(w * 0.414, h * 0.407) * this.zoom,
+        rotation: [Math.cos(this.yaw), Math.sin(this.yaw), Math.sin(this.pitch), Math.cos(this.pitch)],
+      };
+      this.earth.draw(ctx, w, h, dpr, frame.cx, frame.cy, frame.radius, frame.rotation, now);
+      this.drawOrbitScale(ctx, frame);
+      this.drawRoutes(ctx, frame, now);
+      this.drawMarkers(ctx, frame, now);
+      this.drawLabels(ctx, frame, w, h, now);
+    }
 
-      // Position globe centered with slight left offset on wide screens (room for right feed panel)
-      const wide = w > 960;
-      const cx = wide ? w * 0.41 : w * 0.5;
-      const cy = h * 0.52;
-      const R = Math.min(wide ? w * 0.34 : w * 0.4, h * 0.39) * this.zoom;
-
-      // 1. Deep space + emerald cosmic nebula backdrop
-      ctx.fillStyle = '#020705';
-      ctx.fillRect(0, 0, w, h);
-
-      const nebula = ctx.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * 2.25);
-      nebula.addColorStop(0, 'rgba(16, 185, 129, 0.16)');
-      nebula.addColorStop(0.45, 'rgba(6, 78, 59, 0.12)');
-      nebula.addColorStop(1, 'rgba(2, 7, 5, 0)');
-      ctx.fillStyle = nebula;
-      ctx.fillRect(0, 0, w, h);
-
-      // Stars
-      for (let i = 0; i < this.stars.length; i += 1) {
-        const s = this.stars[i];
-        const alpha = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(now * s.speed + s.phase));
-        ctx.fillStyle = `rgba(210, 240, 230, ${alpha.toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 2. Outer atmospheric halo
-      const halo = ctx.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.18);
-      halo.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
-      halo.addColorStop(0.5, 'rgba(56, 189, 248, 0.08)');
-      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 3. Earth sphere (clipped)
+    drawOrbitScale(ctx, { cx, cy, radius }) {
+      const outer = radius * 1.17;
       ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, 0, Math.PI * 2);
-      ctx.clip();
-
-      const sphereGrad = ctx.createRadialGradient(
-        cx - R * 0.32, cy - R * 0.3, R * 0.12,
-        cx, cy, R * 1.05
-      );
-      sphereGrad.addColorStop(0, '#1d262b');
-      sphereGrad.addColorStop(0.55, '#11171b');
-      sphereGrad.addColorStop(1, '#070a0c');
-      ctx.fillStyle = sphereGrad;
-      ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
-
-      // Subtle lat/lon graticule
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
-      ctx.lineWidth = 0.8;
-      for (let lat = -60; lat <= 60; lat += 30) {
-        ctx.beginPath();
-        let started = false;
-        for (let lon = -180; lon <= 180; lon += 10) {
-          const p = this.project(latLonToVec(lat, lon), cx, cy, R);
-          if (p.z > -0.05) {
-            if (!started) { ctx.moveTo(p.x, p.y); started = true; }
-            else ctx.lineTo(p.x, p.y);
-          } else {
-            started = false;
-          }
-        }
-        ctx.stroke();
-      }
-      for (let lon = -180; lon < 180; lon += 30) {
-        ctx.beginPath();
-        let started = false;
-        for (let lat = -85; lat <= 85; lat += 8) {
-          const p = this.project(latLonToVec(lat, lon), cx, cy, R);
-          if (p.z > -0.05) {
-            if (!started) { ctx.moveTo(p.x, p.y); started = true; }
-            else ctx.lineTo(p.x, p.y);
-          } else {
-            started = false;
-          }
-        }
-        ctx.stroke();
-      }
-
-      // Continents
-      ctx.fillStyle = 'rgba(54, 65, 72, 0.88)';
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
-      ctx.lineWidth = 0.9;
-      for (let i = 0; i < LANDMASSES.length; i += 1) {
-        const poly = LANDMASSES[i];
-        let frontCount = 0;
-        const pts = poly.map(([lon, lat]) => {
-          const v = latLonToVec(lat, lon);
-          const p = this.project(v, cx, cy, R);
-          if (p.z > 0) frontCount += 1;
-          return p;
-        });
-        if (frontCount < 2) continue;
-        ctx.beginPath();
-        pts.forEach((p, idx) => {
-          // Clamp slightly back-facing edge vertices onto horizon limb for clean wrap
-          if (p.z < 0) {
-            const dx = p.x - cx;
-            const dy = p.y - cy;
-            const len = Math.hypot(dx, dy) || 1;
-            const px = cx + (dx / len) * R;
-            const py = cy + (dy / len) * R;
-            if (idx === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          } else if (idx === 0) {
-            ctx.moveTo(p.x, p.y);
-          } else {
-            ctx.lineTo(p.x, p.y);
-          }
-        });
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // Inner rim shadow
-      const rimShade = ctx.createRadialGradient(cx, cy, R * 0.72, cx, cy, R);
-      rimShade.addColorStop(0, 'rgba(0,0,0,0)');
-      rimShade.addColorStop(1, 'rgba(0,0,0,0.48)');
-      ctx.fillStyle = rimShade;
-      ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
-      ctx.restore();
-
-      // Thin crisp limb ring
-      ctx.strokeStyle = 'rgba(52, 211, 153, 0.25)';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, 0, Math.PI * 2);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(112, 166, 222, 0.14)';
+      ctx.setLineDash([2, 7]);
+      drawCircle(ctx, cx, cy, outer);
       ctx.stroke();
-
-      // 4. Vertical telemetry stacks on globe surface (matching screenshot)
-      this.stacks.forEach((st) => {
-        st.energy = Math.max(0.22, st.energy * 0.985);
-        const v = latLonToVec(st.lat, st.lon);
-        const p0 = this.project(v, cx, cy, R, 1.0);
-        if (p0.z <= 0.02) return;
-
-        const segments = st.energy > 0.5 ? 5 : 3;
-        const baseColor = st.rgb
-          ? (st.mode === 'err' ? mixRgb(st.rgb, [244, 63, 94], 0.6) : st.rgb)
-          : st.mode === 'proxy'
-            ? [236, 72, 153]
-            : st.mode === 'err'
-              ? [244, 63, 94]
-              : st.mode === 'direct'
-                ? [56, 189, 248]
-                : [100, 116, 139];
-
-        // Surface glow dot
-        ctx.fillStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${0.5 + st.energy * 0.5})`;
-        ctx.beginPath();
-        ctx.arc(p0.x, p0.y, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-
-        for (let s = 1; s <= segments; s += 1) {
-          const pA = this.project(v, cx, cy, R, 1 + s * 0.015);
-          const pB = this.project(v, cx, cy, R, 1 + (s + 0.65) * 0.015);
-          const alpha = (0.85 - s * 0.12) * st.energy;
-          ctx.strokeStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${alpha.toFixed(2)})`;
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.moveTo(pA.x, pA.y);
-          ctx.lineTo(pB.x, pB.y);
-          ctx.stroke();
-        }
-      });
-
-      // 5. Target marker bullseye
-      if (this.targetMarker) {
-        const tv = latLonToVec(this.targetMarker.lat, this.targetMarker.lon);
-        const tp = this.project(tv, cx, cy, R, 1.004);
-        if (tp.z > 0) {
-          const pulse = 5 + ((now * 14) % 14);
-          ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
-          ctx.lineWidth = 1.3;
-          ctx.beginPath();
-          ctx.arc(tp.x, tp.y, pulse, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.fillStyle = '#fb7185';
-          ctx.beginPath();
-          ctx.arc(tp.x, tp.y, 3.6, 0, Math.PI * 2);
-          ctx.fill();
-        }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(112, 166, 222, 0.19)';
+      ctx.beginPath();
+      const inner = outer - 3;
+      for (let i = 0; i < 8; i += 1) {
+        const angle = i * TAU / 8;
+        const x = Math.cos(angle);
+        const y = Math.sin(angle);
+        ctx.moveTo(cx + x * inner, cy + y * inner);
+        ctx.lineTo(cx + x * (outer + 4), cy + y * (outer + 4));
       }
+      ctx.stroke();
+      ctx.restore();
+    }
 
-      // 6. 3D Orbital Flight Arcs (1 request = 1 arc)
+    traceRoute(ctx, route, frame, from, to, steps) {
+      ctx.beginPath();
+      let last = null;
+      for (let step = 0; step <= steps; step += 1) {
+        const t = from + (to - from) * step / steps;
+        const point = this.project(routePoint(route, t), frame, 1 + route.height * Math.sin(Math.PI * t));
+        if (point.visible) {
+          if (last?.visible) ctx.lineTo(point.x, point.y);
+          else ctx.moveTo(point.x, point.y);
+        }
+        last = point;
+      }
+      return last;
+    }
+
+    drawRoutes(ctx, frame, now) {
+      const reduced = this.motionPreference.matches;
+      this.arcs = this.arcs.filter((route) => now < route.started + route.duration + 0.40);
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = this.arcs.length - 1; i >= 0; i -= 1) {
-        const arc = this.arcs[i];
-        arc.t += arc.speed;
-        if (arc.t >= 1.0 && !arc.rippled) {
-          arc.rippled = true;
-          this.ripples.push({
-            v: arc.b,
-            r: 2,
-            alpha: 0.9,
-            mode: arc.ok ? arc.mode : 'err',
-          });
-        }
-        if (arc.t >= 1.35) {
-          this.arcs.splice(i, 1);
-          continue;
-        }
+      ctx.lineCap = 'round';
+      for (const route of this.arcs) {
+        const elapsed = Math.max(0, now - route.started);
+        const t = elapsed / route.duration;
+        const fade = 1 - clamp((elapsed - route.duration) / 0.40, 0, 1);
+        ctx.strokeStyle = rgba(route.color, (reduced ? 0.47 : 0.16) * fade);
+        ctx.lineWidth = reduced ? 1.4 : 0.9;
+        this.traceRoute(ctx, route, frame, 0, 1, 22);
+        ctx.stroke();
 
-        const headT = Math.min(1.0, arc.t);
-        const tailT = Math.max(0.0, arc.t - 0.34);
-        const steps = 22;
-        const color = arc.rgb
-          ? (arc.ok ? arc.rgb.join(', ') : mixRgb(arc.rgb, [244, 63, 94], 0.6).join(', '))
-          : !arc.ok
-            ? '251, 113, 133'
-            : arc.mode === 'proxy'
-              ? '236, 72, 153'
-              : '56, 189, 248';
-        const headColor = arc.rgb
-          ? (arc.ok ? lighten(arc.rgb).join(', ') : '254, 205, 211')
-          : !arc.ok
-            ? '254, 205, 211'
-            : arc.mode === 'proxy'
-              ? '251, 207, 232'
-              : '224, 242, 254';
-
-        let prev = null;
-        for (let s = 0; s <= steps; s += 1) {
-          const frac = s / steps;
-          const u = tailT + (headT - tailT) * frac;
-          const v = slerpVec(arc.a, arc.b, u);
-          const elev = 1.0 + arc.alt * Math.sin(Math.PI * u);
-          const p = this.project(v, cx, cy, R, elev);
-          const visible = p.z > -0.15 || elev > 1.06;
-          if (prev && visible && prev.visible) {
-            const alpha = frac * (arc.t > 1 ? Math.max(0, 1 - (arc.t - 1) / 0.35) : 1) * 0.92;
-            ctx.strokeStyle = `rgba(${color}, ${alpha.toFixed(3)})`;
-            ctx.lineWidth = 0.7 + frac * 1.9;
-            ctx.beginPath();
-            ctx.moveTo(prev.x, prev.y);
-            ctx.lineTo(p.x, p.y);
+        if (reduced) continue;
+        if (t < 1.18) {
+          const head = Math.min(t, 1);
+          const tail = Math.max(0, head - 0.24);
+          let last;
+          for (let band = 0; band < 4; band += 1) {
+            const from = tail + (head - tail) * band / 4;
+            const to = tail + (head - tail) * (band + 1) / 4;
+            last = this.traceRoute(ctx, route, frame, from, to, 4);
+            ctx.strokeStyle = rgba(route.color, (0.10 + band * 0.25) * fade);
+            ctx.lineWidth = 0.75 + band * 0.42;
             ctx.stroke();
           }
-          prev = { x: p.x, y: p.y, visible };
+          if (last?.visible && t < 1) {
+            drawCircle(ctx, last.x, last.y, 4.7);
+            ctx.fillStyle = rgba(route.color, 0.22);
+            ctx.fill();
+            drawCircle(ctx, last.x, last.y, 2.25);
+            ctx.fillStyle = rgba(lighten(route.color), 0.97);
+            ctx.fill();
+          }
         }
-
-        // Comet head spark
-        if (arc.t <= 1.02 && prev && prev.visible) {
-          ctx.fillStyle = `rgba(${headColor}, 0.95)`;
-          ctx.beginPath();
-          ctx.arc(prev.x, prev.y, 2.5, 0, Math.PI * 2);
-          ctx.fill();
+        if (t >= 1 && !route.arrived) {
+          route.arrived = true;
+          const latest = this.ripples.at(-1);
+          if (!latest || now - latest.started > 0.12) {
+            this.ripples.push({ v: route.b, color: route.color, started: now });
+          }
         }
       }
 
-      // Impact shockwaves
-      for (let i = this.ripples.length - 1; i >= 0; i -= 1) {
-        const rp = this.ripples[i];
-        rp.r += 0.9;
-        rp.alpha -= 0.032;
-        if (rp.alpha <= 0) {
-          this.ripples.splice(i, 1);
-          continue;
+      this.ripples = this.ripples.filter((ripple) => now - ripple.started < 0.70);
+      if (!reduced) {
+        for (const ripple of this.ripples) {
+          const p = this.project(ripple.v, frame);
+          if (p.z <= 0) continue;
+          const t = (now - ripple.started) / 0.70;
+          drawCircle(ctx, p.x, p.y, 5 + 24 * (1 - (1 - t) ** 2));
+          ctx.strokeStyle = rgba(ripple.color, 0.46 * (1 - t) ** 2);
+          ctx.lineWidth = 1.15;
+          ctx.stroke();
         }
-        const p = this.project(rp.v, cx, cy, R, 1.005);
-        if (p.z <= 0) continue;
-        const c = rp.mode === 'proxy'
-          ? '236, 72, 153'
-          : rp.mode === 'err'
-            ? '244, 63, 94'
-            : '56, 189, 248';
-        ctx.strokeStyle = `rgba(${c}, ${rp.alpha.toFixed(2)})`;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, rp.r, 0, Math.PI * 2);
-        ctx.stroke();
       }
       ctx.restore();
+    }
 
-      // 7. Floating on-globe IP callout pills
-      if (this.showLabels) {
-        ctx.font = '600 10.5px "JetBrains Mono", monospace';
-        ctx.textBaseline = 'middle';
-        for (let i = this.callouts.length - 1; i >= 0; i -= 1) {
-          const c = this.callouts[i];
-          c.life -= 0.008;
-          if (c.life <= 0) {
-            this.callouts.splice(i, 1);
-            continue;
-          }
-          const p = this.project(latLonToVec(c.lat, c.lon), cx, cy, R, 1.03);
-          if (p.z <= 0.08) continue;
-
-          const text = `${c.mode === 'proxy' ? 'PROXY ' : ''}${c.ip}${c.region && c.region !== '—' ? ' · ' + c.region : ''}`;
-          const tw = ctx.measureText(text).width;
-          const bw = tw + 12;
-          const bh = 18;
-          const bx = p.x + 8;
-          const by = p.y - 16;
-          const alpha = Math.min(1, c.life * 1.6);
-
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = 'rgba(7, 13, 22, 0.84)';
-          ctx.strokeStyle = c.mode === 'proxy'
-            ? 'rgba(236, 72, 153, 0.72)'
-            : c.mode === 'err'
-              ? 'rgba(244, 63, 94, 0.78)'
-              : 'rgba(56, 189, 248, 0.72)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(bx, by - bh / 2, bw, bh, 5);
-          else ctx.rect(bx, by - bh / 2, bw, bh);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillText(text, bx + 6, by);
-          ctx.restore();
+    drawMarkers(ctx, frame, now) {
+      for (const [key, stack] of this.stacks) {
+        const age = now - (stack.started ?? now);
+        if (!stack.fixed && age > 8) {
+          this.stacks.delete(key);
+          continue;
         }
+        const p = this.project(latLonToVec(stack.lat, stack.lon), frame);
+        if (p.z <= 0) continue;
+        const light = Math.min(1, p.z * 4);
+        const fresh = stack.fixed ? 0.15 : Math.max(0.20, Math.exp(-age * 0.95));
+        const color = stack.rgb || IDLE;
+        drawCircle(ctx, p.x, p.y, 5 + fresh * 3);
+        ctx.fillStyle = rgba(color, 0.16 * fresh * light);
+        ctx.fill();
+        ctx.strokeStyle = rgba(color, (0.29 + fresh * 0.19) * light);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        drawCircle(ctx, p.x, p.y, stack.fixed ? 2 : 2.7);
+        ctx.fillStyle = rgba(lighten(color, 28), 0.93 * light);
+        ctx.fill();
       }
+
+      const marker = this.targetMarker;
+      if (!marker) return;
+      const p = this.project(latLonToVec(marker.lat, marker.lon), frame);
+      if (p.z <= 0) return;
+      drawCircle(ctx, p.x, p.y, 11);
+      ctx.fillStyle = rgba(TARGET, 0.14);
+      ctx.fill();
+      ctx.strokeStyle = rgba(TARGET, 0.63);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 5);
+      ctx.lineTo(p.x + 5, p.y);
+      ctx.lineTo(p.x, p.y + 5);
+      ctx.lineTo(p.x - 5, p.y);
+      ctx.closePath();
+      ctx.fillStyle = rgba(TARGET, 1);
+      ctx.fill();
+    }
+
+    drawLabels(ctx, frame, width, height, now) {
+      this.callouts = this.callouts.filter((label) => now - label.refreshed < 2.65);
+      if (!this.showLabels) return;
+      const labels = this.callouts.map((label) => ({
+        ...label, point: this.project(label.v, frame),
+      })).filter((label) => label.point.z > 0.13).sort((a, b) => b.refreshed - a.refreshed);
+
+      const target = this.targetMarker;
+      if (target) {
+        const point = this.project(latLonToVec(target.lat, target.lon), frame);
+        if (point.z > 0.13) labels.unshift({ point, text: target.domain || target.ip, color: TARGET, started: now - 0.3, refreshed: now });
+      }
+
+      ctx.save();
+      ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textBaseline = 'middle';
+      const boxes = [];
+      for (const label of labels) {
+        const p = label.point;
+        const text = label.text || `${label.ip}${label.region && label.region !== '—' ? ' · ' + label.region : ''}`;
+        const boxW = Math.min(ctx.measureText(text).width + 26, width * 0.52);
+        const boxH = 24;
+        const x = p.x + boxW + 18 < width - 8 ? p.x + 16 : p.x - 16 - boxW;
+        if (x < 8 || x + boxW > width - 8) continue;
+        const options = [p.y - 31, p.y + 8, p.y - 61];
+        const y = options.find((top) => top >= 8 && top + boxH < height - 8 &&
+          !boxes.some((b) => x < b.x + b.w + 5 && x + boxW + 5 > b.x && top < b.y + boxH + 5 && top + boxH + 5 > b.y));
+        if (y === undefined) continue;
+        boxes.push({ x, y, w: boxW });
+        const age = now - label.started;
+        ctx.globalAlpha = this.motionPreference.matches ? 1 : clamp(Math.min(age * 7, (2.65 - (now - label.refreshed)) * 2), 0, 1);
+        ctx.strokeStyle = rgba(label.color, 0.45);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(x > p.x ? x : x + boxW, y + boxH / 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.roundRect(x, y, boxW, boxH, 6);
+        ctx.fillStyle = '#09192b';
+        ctx.fill();
+        ctx.stroke();
+        drawCircle(ctx, x + 8, y + boxH / 2, 2.25);
+        ctx.fillStyle = rgba(label.color, 1);
+        ctx.fill();
+        ctx.fillStyle = '#e5f1ff';
+        ctx.fillText(text, x + 15, y + boxH / 2, boxW - 20);
+        if (boxes.length >= 5) break;
+      }
+      ctx.restore();
     }
   }
 
-  window.LiveMap = new CyberGlobe();
+  window.LiveMap = new LiveGlobe();
 })();

@@ -583,60 +583,86 @@
         </section>
       </section>
 
-      <!-- 即時 3D 壓測地圖 -->
       <section class="livemap-wrap" data-section="livemap" data-req-perm="status">
         <div class="globe-stage" id="globe-stage">
-          <canvas id="globe-canvas"></canvas>
-
-          <div class="lm-hud-tl">
-            <div class="lm-hud-pills">
-              <span class="chip" id="lm-status-pill">待機監聽中</span>
-              <span class="chip direct-pill" id="lm-plan-pill">單一請求直連</span>
+          <header class="lm-header">
+            <div class="lm-session">
+              <div class="lm-hud-pills">
+                <span class="chip" id="lm-status-pill" role="status">待機監聽中</span>
+                <span class="chip direct-pill" id="lm-plan-pill">單一請求直連</span>
+              </div>
+              <div class="lm-target-pill mono" id="lm-target-line">等待壓測目標連線…</div>
             </div>
-            <div class="lm-target-pill mono" id="lm-target-line">等待壓測目標連線…</div>
-          </div>
-
-          <div class="lm-hud-tr">
             <div class="lm-kpi-strip">
-              <div class="lm-kpi"><span>即時速率</span><strong class="mono" id="lm-kpi-rps">0</strong></div>
+              <div class="lm-kpi"><span>即時速率 <small>RPS</small></span><strong class="mono" id="lm-kpi-rps">0</strong></div>
               <div class="lm-kpi"><span>累計請求</span><strong class="mono" id="lm-kpi-total">0</strong></div>
               <div class="lm-kpi"><span>來源 IP 數</span><strong class="mono" id="lm-kpi-ips">0</strong></div>
               <div class="lm-kpi"><span>平均延遲</span><strong class="mono" id="lm-kpi-ms">—</strong></div>
             </div>
-            <div class="lm-toolbar">
-              <button type="button" class="btn small active" id="lm-toggle-rotate">自動旋轉</button>
-              <button type="button" class="btn small active" id="lm-toggle-labels">IP 標籤</button>
-              <button type="button" class="btn small" id="lm-btn-replay">回放紀錄</button>
-              <select id="lm-demo-mode" class="lm-select" aria-label="模擬模式">
-                <option value="proxy">模擬：單一請求 + 代理多IP</option>
-                <option value="direct">模擬：單一請求直連</option>
-              </select>
-              <button type="button" class="btn small primary" id="lm-btn-demo">預覽模擬</button>
-              <button type="button" class="btn small ghost" id="lm-btn-clear">清空</button>
+          </header>
+
+          <div class="lm-toolbar" role="group" aria-label="地圖與模擬控制">
+            <div class="lm-toolbar-group">
+              <button type="button" class="btn small active" id="lm-toggle-rotate" aria-pressed="true">自動旋轉</button>
+              <button type="button" class="btn small active" id="lm-toggle-labels" aria-pressed="true">IP 標籤</button>
               <button type="button" class="btn small ghost" id="lm-btn-fullscreen">全螢幕</button>
             </div>
+            <div class="lm-toolbar-group">
+              <button type="button" class="btn small ghost" id="lm-btn-clear">清空</button>
+              <button type="button" class="btn small" id="lm-btn-replay" disabled>回放紀錄</button>
+              <select id="lm-demo-mode" class="lm-select" aria-label="模擬流量模式">
+                <option value="proxy">模擬代理流量</option>
+                <option value="direct">模擬節點直連</option>
+              </select>
+              <button type="button" class="btn small primary" id="lm-btn-demo">預覽模擬</button>
+            </div>
           </div>
 
-          <div class="lm-hud-bl">
-            <span class="lm-leg direct"><i></i> 單一請求（節點直連 IP）</span>
-            <span class="lm-leg proxy"><i></i> 單一請求 + 代理（多出口 IP）</span>
-            <span class="lm-leg err"><i></i> 異常／超時</span>
-            <span class="lm-leg dst"><i></i> 壓測目標</span>
-            <div class="lm-node-legend" id="lm-node-legend"></div>
+          <div class="lm-body">
+            <div class="lm-map-panel">
+              <div class="lm-viewport">
+                <canvas id="globe-earth" aria-hidden="true"></canvas>
+                <canvas id="globe-canvas" tabindex="0" aria-label="全球流量地圖。拖曳或方向鍵旋轉，使用加號和減號縮放，Home 鍵重設視角。"></canvas>
+                <div class="lm-camera" role="group" aria-label="地球視角">
+                  <button type="button" id="lm-zoom-in" title="放大" aria-label="放大">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+                  </button>
+                  <button type="button" id="lm-zoom-out" title="縮小" aria-label="縮小">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
+                  </button>
+                  <button type="button" id="lm-reset-view" title="重設視角" aria-label="重設視角">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="5"/><path d="M10 2v5m0 6v5M2 10h5m6 0h5"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="lm-legend" aria-label="地圖圖例">
+                <div class="lm-legend-types">
+                  <span class="lm-leg direct"><i></i> 節點直連</span>
+                  <span class="lm-leg proxy"><i></i> 代理流量</span>
+                  <span class="lm-leg err"><i></i> 異常／超時</span>
+                  <span class="lm-leg dst"><i></i> 壓測目標</span>
+                </div>
+                <div class="lm-node-legend" id="lm-node-legend"></div>
+              </div>
+            </div>
+
+            <aside class="lm-feed-panel" aria-label="請求與來源 IP">
+              <div class="lm-tabs">
+                <button type="button" class="lm-tab active" data-lmtab="feed" aria-pressed="true" aria-controls="lm-feed-list">即時請求軌跡</button>
+                <button type="button" class="lm-tab" data-lmtab="ips" aria-pressed="false" aria-controls="lm-ip-list">發送 IP 排行</button>
+              </div>
+              <div class="lm-feed-columns" id="lm-feed-columns" aria-hidden="true">
+                <span>時間</span><span>模式</span><span>來源 IP</span><span>地區</span><span>狀態</span><span>延遲</span>
+              </div>
+              <div class="lm-feed-list" id="lm-feed-list">
+                <div class="lm-empty">尚無請求軌跡。開始壓測或點擊「預覽模擬」後，即可在這裡查看。</div>
+              </div>
+              <div class="lm-ip-list hidden" id="lm-ip-list">
+                <div class="lm-empty">尚未記錄發送來源 IP。</div>
+              </div>
+            </aside>
           </div>
 
-          <aside class="lm-feed-panel">
-            <div class="lm-tabs">
-              <button type="button" class="lm-tab active" data-lmtab="feed">即時請求軌跡</button>
-              <button type="button" class="lm-tab" data-lmtab="ips">發送 IP 排行</button>
-            </div>
-            <div class="lm-feed-list" id="lm-feed-list">
-              <div class="lm-empty">尚無請求軌跡。發起壓測或點擊「預覽模擬」即可即時觀看每條發送 IP 軌跡。</div>
-            </div>
-            <div class="lm-ip-list hidden" id="lm-ip-list">
-              <div class="lm-empty">尚未記錄發送來源 IP。</div>
-            </div>
-          </aside>
         </div>
       </section>
     </main>
@@ -870,6 +896,7 @@
   </form>
 </div>
 
+<script src="/static/livemap-earth.js"></script>
 <script src="/static/livemap.js"></script>
 <script src="/static/app.js"></script>
 </body>
