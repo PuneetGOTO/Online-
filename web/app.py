@@ -1389,6 +1389,7 @@ class EcsServerIn(BaseModel):
     ssh_password: str = ""
     ssh_private_key: str = ""
     ssh_port: int = 22
+    region: str = ""
     expires_at: Optional[str] = None
     max_threads: int = 600
 
@@ -2267,7 +2268,7 @@ async def ecs_hook(body: EcsHookBody, request: Request):
             "host": host,
             "port": 1099,
             "ssh_port": srv.ssh_port,
-            "region": "雲端",
+            "region": srv.region or "雲端",
             "max_threads": srv.max_threads,
             "enabled": True,
             "note": f"自動加入 · {srv.name or host}"[:200],
