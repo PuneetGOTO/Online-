@@ -307,15 +307,34 @@ async def execute_test(channel, key: str, target: dict, chosen: list,
         )
 
     if rc == -9:
-        write_status("failed", elapsed=duration, requests=progress["count"],
-                     error=f"逾時未結束（超過 {duration + 180}s）", **base)
-        audit("TIMEOUT", operator, f"{key} 超過 {duration + 180}s 強制終止")
-        await channel.send(
-            f"`{key}` 壓測逾時未結束（超過時長 {duration}s + 180s 寬限），已強制終止。\n"
-            f"常見原因：節點回傳通道不通（master 的 `java.rmi.server.hostname` "
-            f"未設為公網 IP，或安全組未放行 RMI 回傳埠）。\n"
-            f"JMeter 日誌：`{jmeter_log.name}`"
-        )
+        # 有資料就代表流量確實送出去過。引擎沒回報結束（例如中途掛掉）
+        # 不該讓整場變成「失敗」，否則報告與統計都會被當成無效。
+        if progress["count"] > 0:
+            write_status(
+                "done",
+                elapsed=int(datetime.now().timestamp() - started_ts),
+                requests=progress["count"],
+                warning=f"引擎未回報結束，資料截至最後一筆（逾時 {duration + 180}s 強制收尾）",
+                **base,
+            )
+            audit("TIMEOUT-PARTIAL", operator,
+                  f"{key} 引擎未回報結束，保留 {progress['count']} 筆")
+            await channel.send(
+                f"`{key}` 的引擎沒有回報結束，已強制收尾。\n"
+                f"已保留 **{progress['count']:,}** 筆結果（可正常看報告）。\n"
+                f"常見原因：節點中途失去連線或 JMeter 引擎崩潰。\n"
+                f"JMeter 日誌：`{jmeter_log.name}`"
+            )
+        else:
+            write_status("failed", elapsed=duration, requests=0,
+                         error=f"逾時未結束（超過 {duration + 180}s）", **base)
+            audit("TIMEOUT", operator, f"{key} 超過 {duration + 180}s 強制終止")
+            await channel.send(
+                f"`{key}` 壓測逾時未結束（超過時長 {duration}s + 180s 寬限），已強制終止。\n"
+                f"常見原因：節點回傳通道不通（master 的 `java.rmi.server.hostname` "
+                f"未設為公網 IP，或安全組未放行 RMI 回傳埠）。\n"
+                f"JMeter 日誌：`{jmeter_log.name}`"
+            )
         return
 
     if not jtl.exists():

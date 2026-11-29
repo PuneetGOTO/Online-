@@ -2844,6 +2844,7 @@ def _extract_jtl_event(
     node_map: dict,
     proxy_hosts: list[str],
     dst_info: dict,
+    forced_node_key: str = "",
 ) -> dict:
     plan = (status.get("plan") or "").strip()
     is_proxy = bool(status.get("proxy") or plan.endswith("proxy.jmx"))
@@ -2860,6 +2861,10 @@ def _extract_jtl_event(
     m_thread = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})-", (row.get("threadName") or "").strip())
     if m_thread:
         thread_ip = m_thread.group(1)
+    if not thread_ip and forced_node_key:
+        # 波次是在節點本機跑的（沒有 -Ghost），threadName 不帶 IP，
+        # 由串流端直接指定這份 JTL 屬於哪個節點。
+        thread_ip = ((node_map or {}).get(forced_node_key) or {}).get("host", "")
 
     def _node_key_of(ip: str) -> str:
         if not ip:
@@ -3191,10 +3196,9 @@ async def loadtest_stream(request: Request):
         raise HTTPException(status_code=403, detail="沒有即時壓測狀態檢視權限")
 
     async def event_gen():
-        cur_jtl: Optional[Path] = None
-        file_pos = 0
-        headers: list[str] = []
-        row_idx = 0
+        main_jtl: Optional[Path] = None
+        # 每份 JTL 各自維護讀取位置；波次的檔案帶上它所屬的節點名稱
+        tails: dict[str, dict] = {}
         total_cnt = 0
         err_cnt = 0
         ms_sum = 0
@@ -3215,40 +3219,68 @@ async def loadtest_stream(request: Request):
                 jtl_name = latest.name if latest else ""
             jtl_path = (RESULTS_DIR / jtl_name) if jtl_name else None
 
-            if jtl_path and jtl_path != cur_jtl:
-                cur_jtl = jtl_path
-                file_pos = 0
-                headers = []
-                row_idx = 0
+            # 換場（新的主測試）時重置統計
+            if jtl_path and jtl_path != main_jtl:
+                main_jtl = jtl_path
+                tails.clear()
                 total_cnt = 0
                 err_cnt = 0
                 ms_sum = 0
                 rate_window.clear()
 
-            new_rows: list[dict] = []
-            if cur_jtl and cur_jtl.exists():
-                def _tail():
-                    nonlocal file_pos, headers
-                    rows_read = []
-                    with open(cur_jtl, "r", encoding="utf-8", errors="replace", newline="") as f:
-                        f.seek(file_pos)
-                        chunk = f.read()
-                        file_pos = f.tell()
-                    if not chunk:
-                        return rows_read
-                    lines = chunk.splitlines()
-                    if not headers and lines:
-                        headers = next(csv.reader([lines[0]]))
-                        lines = lines[1:]
-                    if not headers:
-                        return rows_read
-                    for parsed in csv.reader(lines):
-                        if len(parsed) < len(headers):
-                            continue
-                        rows_read.append(dict(zip(headers, parsed)))
-                    return rows_read
+            # 要追的檔案：主測試 + 進行中波次的每台節點
+            wanted: dict[str, str] = {}
+            if main_jtl:
+                wanted[str(main_jtl)] = ""
+            wave_data = await asyncio.to_thread(load_waves)
+            for w in wave_data.get("waves", []):
+                if w.get("status") not in ("running", "done"):
+                    continue
+                stem = w.get("stem") or ""
+                if not stem:
+                    continue
+                for node_key in (w.get("nodes") or []):
+                    wpath = RESULTS_DIR / f"{stem}-{node_key}.jtl"
+                    if wpath.exists():
+                        wanted[str(wpath)] = node_key
 
-                new_rows = await asyncio.to_thread(_tail)
+            for gone in [k for k in tails if k not in wanted]:
+                tails.pop(gone, None)
+            for path_str, node_key in wanted.items():
+                if path_str not in tails:
+                    tails[path_str] = {
+                        "path": Path(path_str), "pos": 0, "headers": [],
+                        "node": node_key,
+                    }
+
+            new_rows: list[tuple[dict, str]] = []
+            if tails:
+
+                def _tail_all():
+                    out: list[tuple[dict, str]] = []
+                    for t in tails.values():
+                        fp = t["path"]
+                        if not fp.exists():
+                            continue
+                        with open(fp, "r", encoding="utf-8", errors="replace", newline="") as f:
+                            f.seek(t["pos"])
+                            chunk = f.read()
+                            t["pos"] = f.tell()
+                        if not chunk:
+                            continue
+                        lines = chunk.splitlines()
+                        if not t["headers"] and lines:
+                            t["headers"] = next(csv.reader([lines[0]]))
+                            lines = lines[1:]
+                        if not t["headers"]:
+                            continue
+                        for parsed in csv.reader(lines):
+                            if len(parsed) < len(t["headers"]):
+                                continue
+                            out.append((dict(zip(t["headers"], parsed)), t["node"]))
+                    return out
+
+                new_rows = await asyncio.to_thread(_tail_all)
 
             now = time.time()
             if new_rows:
@@ -3257,7 +3289,7 @@ async def loadtest_stream(request: Request):
                 dst_info = await asyncio.to_thread(_resolve_dst_info, lt.get("domain", ""))
 
                 batch_n = len(new_rows)
-                for r in new_rows:
+                for r, _node in new_rows:
                     total_cnt += 1
                     if (r.get("success") or "").strip().lower() != "true":
                         err_cnt += 1
@@ -3274,17 +3306,16 @@ async def loadtest_stream(request: Request):
                 max_emit = 20
                 step = max(1, batch_n // max_emit) if batch_n > max_emit else 1
                 emitted = 0
-                for offset, r in enumerate(new_rows):
-                    cur_idx = row_idx + offset
+                for offset, (r, node_key) in enumerate(new_rows):
                     if offset % step == 0 and emitted < max_emit:
                         evt = await asyncio.to_thread(
-                            _extract_jtl_event, r, cur_idx, lt, node_map, proxy_hosts, dst_info
+                            _extract_jtl_event, r, total_cnt - batch_n + offset, lt,
+                            node_map, proxy_hosts, dst_info, node_key,
                         )
                         if step > 1:
                             evt["weight"] = step
                         yield f"event: req\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
                         emitted += 1
-                row_idx += batch_n
 
             if now - last_tick >= 0.5:
                 last_tick = now
