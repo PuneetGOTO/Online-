@@ -40,8 +40,40 @@ echo "==============================================="
 # ---------------------------------------------------------------- 1. 系統依賴
 c_info "安裝系統套件"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq openjdk-17-jre-headless curl tar ufw >/dev/null
+
+# 新開的機器上 cloud-init / unattended-upgrades 會先跑一輪 apt，
+# 這時候直接 apt-get 會撞鎖：
+#   E: Could not get lock /var/lib/apt/lists/lock. It is held by process NNN (apt-get)
+# 先等它放開，再用 Lock::Timeout 續等，避免部署一開始就失敗。
+WAITED=0
+while pgrep -f "apt-get|unattended-upgrade|dpkg " >/dev/null 2>&1; do
+  if [ "$WAITED" -ge 240 ]; then
+    c_warn "apt 鎖等了 ${WAITED}s 仍被占用，改用 Lock::Timeout 繼續嘗試"
+    break
+  fi
+  [ "$WAITED" -eq 0 ] && c_info "等待開機時的 apt 更新結束（cloud-init）"
+  sleep 5
+  WAITED=$((WAITED + 5))
+done
+[ "$WAITED" -gt 0 ] && c_ok "apt 已放開（等了 ${WAITED}s）"
+
+APT_OPTS=(-o DPkg::Lock::Timeout=300 -o Acquire::Retries=3)
+APT_OK=0
+for attempt in 1 2 3; do
+  if apt-get "${APT_OPTS[@]}" update -qq \
+     && apt-get "${APT_OPTS[@]}" install -y -qq openjdk-17-jre-headless curl tar ufw >/dev/null; then
+    APT_OK=1
+    break
+  fi
+  if [ "$attempt" -lt 3 ]; then
+    c_warn "套件安裝第 ${attempt} 次失敗，30 秒後重試"
+    sleep 30
+  fi
+done
+if [ "$APT_OK" -ne 1 ]; then
+  c_err "系統套件安裝失敗（apt 鎖或網路問題），中止部署"
+  exit 1
+fi
 c_ok "Java $(java -version 2>&1 | head -1 | awk -F'"' '{print $2}')"
 
 # ---------------------------------------------------------------- 2. JMeter
