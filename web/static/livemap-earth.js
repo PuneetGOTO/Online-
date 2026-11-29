@@ -73,8 +73,13 @@
       float halo = (0.38 * exp(-max(0.0, edge) / max(2.0, radius * 0.023))
         + 0.20 * exp(-max(0.0, edge) / max(3.0, radius * 0.051))) * rimLight;
       float opacity = coverage + (1.0 - coverage) * halo;
+      // 最外圈再淡出一次，避免在 discard 邊界留下硬邊
+      opacity *= 1.0 - smoothstep(1.09, 1.14, distanceToCenter);
       vec3 sky = vec3(0.22, 0.56, 0.91);
-      color = vec4(mix(sky, clamp(surface, 0.0, 1.0), coverage), opacity);
+      vec3 rgb = mix(sky, clamp(surface, 0.0, 1.0), coverage);
+      // 畫布宣告 premultipliedAlpha，輸出必須是預乘色，
+      // 否則低 alpha 的光暈會被當成不透明亮色，變成一圈實心藍環。
+      color = vec4(rgb * opacity, opacity);
     }
   `;
 
@@ -93,7 +98,7 @@
   class GlobeSurface {
     constructor(canvas) {
       this.canvas = canvas;
-      this.gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
+      this.gl = canvas.getContext('webgl2', { antialias: false, premultipliedAlpha: true });
       this.renderer = null;
       this.image = new Image();
       this.image.onload = () => {
