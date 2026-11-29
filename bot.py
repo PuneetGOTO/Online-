@@ -27,7 +27,9 @@ from dotenv import load_dotenv
 
 from core import distribute as dist
 from core import proxy as px
+from core import node_wave
 from core import stepped as stp
+from core.creds import get_cred
 from core import verify as vfy
 from core.stats import compute_stats, judge
 
@@ -1466,31 +1468,44 @@ async def start_wave(target: dict, key: str, nodes: list, threads: int,
     per_node = max(1, threads // len(nodes))
     protocol, port, path, method, raw = target_request_spec(target)
     plan = "oneshot-proxy.jmx" if proxy_host else (target.get("plan") or "oneshot.jmx")
+    plan_file = plan_path(plan)
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     wave_no = len(_load_waves()["waves"]) + 1
     stem = f"{key}-{ts}-wave{wave_no}"
     jtl = RESULTS_DIR / f"{stem}.jtl"
-    report = RESULTS_DIR / f"{stem}-report"
-    log_path = RESULTS_DIR / f"{stem}-jmeter.log"
 
-    global_extra = None
+    # 波次不走分散式：第二個 master 會跟主測試搶 RMI，rconfigure() 必失敗。
+    # 改成 SSH 進各節點在本機跑 jmeter -n，流量一樣從那些機器出去。
+    plan_args = [
+        f"-Jhost={target['domain']}",
+        f"-Jprotocol={protocol}",
+        f"-Jport={port}",
+        f"-Jpath={path}",
+        f"-Jmethod={method}",
+    ]
     if proxy_host:
         from urllib.parse import urlparse as _up
         parsed = _up(proxy_host if "://" in proxy_host else f"http://{proxy_host}")
-        global_extra = {
-            "proxyHost": parsed.hostname or proxy_host,
-            "proxyPort": str(parsed.port or 8080),
-            "proxyUser": parsed.username or "",
-            "proxyPass": parsed.password or "",
-        }
+        plan_args += [
+            f"-JproxyHost={parsed.hostname or proxy_host}",
+            f"-JproxyPort={parsed.port or 8080}",
+            f"-JproxyUser={parsed.username or ''}",
+            f"-JproxyPass={parsed.password or ''}",
+        ]
 
-    cmd = dist.build_command(
-        JMETER_BIN, plan_path(plan), nodes, per_node, duration,
-        target["domain"], jtl, report,
-        extra={"protocol": protocol, "port": port, "path": path, "method": method},
-        global_extra=global_extra,
-    )
+    node_specs = []
+    for node_key, cfg in nodes:
+        cred = get_cred(node_key) or {}
+        node_specs.append({
+            "name": node_key,
+            "host": cfg["host"],
+            "port": int(cfg.get("ssh_port", 22)),
+            "user": cred.get("user", "root"),
+            "password": cred.get("password", ""),
+            "private_key": cred.get("private_key", ""),
+        })
+    plan_bytes = plan_file.read_bytes()
 
     record = {
         "id": wave_no,
@@ -1530,24 +1545,28 @@ async def start_wave(target: dict, key: str, nodes: list, threads: int,
                     break
             _save_waves(d)
 
+        state = "failed"
+        detail = ""
         try:
-            rc = await dist.run_distributed(
-                cmd, jtl, PLANS_DIR, on_progress,
-                log_path=log_path,
-                deadline=time.time() + duration + 180,
-                on_start=lambda proc: WAVE_PROCS.__setitem__(wave_no, proc),
+            result = await asyncio.to_thread(
+                node_wave.run_wave_local,
+                node_specs, plan_bytes, plan, plan_args,
+                per_node, duration, stem, RESULTS_DIR, on_progress,
             )
-            state = "done" if rc == 0 else "failed"
+            state = "done" if result.get("rows", 0) > 0 else "failed"
+            if state == "failed" and result.get("log_tail"):
+                detail = result["log_tail"][:300]
         except Exception as exc:  # 波次失敗不該影響主測試
-            audit("BOOST-ERROR", operator, f"wave{wave_no} {exc}")
-            state = "failed"
-        finally:
-            WAVE_PROCS.pop(wave_no, None)
+            detail = f"{type(exc).__name__}: {exc}"[:300]
+        if detail:
+            audit("BOOST-ERROR", operator, f"wave{wave_no} {detail}")
 
         d = _load_waves()
         for w in d["waves"]:
             if w["id"] == wave_no:
                 w["status"] = state
+                if detail:
+                    w["error"] = detail
                 break
         _save_waves(d)
 
