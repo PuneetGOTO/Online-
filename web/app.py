@@ -3029,6 +3029,109 @@ async def loadtest_map_init(user: dict = Depends(require_perm("status", write=Fa
     }
 
 
+# ---------------------------------------------------------------- 追加波次
+# 壓測執行中想加大壓力時，對新節點另開一波並行壓測。
+# JMeter 的引擎清單啟動後就固定，所以只能在「另一個行程」裡跑，
+# 主測試不受影響，代價是報告分成多份。
+# 注意：RESULTS_DIR 在本檔後段才定義，這裡不能用它，否則匯入即失敗
+WAVES_FILE = PROJECT_DIR / "results" / "waves.json"
+BOOST_REQUEST = PROJECT_DIR / "results" / "control" / "boost.json"
+
+
+def load_waves() -> dict:
+    try:
+        data = json.loads(WAVES_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("waves"), list):
+            return data
+    except Exception:
+        pass
+    return {"test": {}, "waves": []}
+
+
+@app.get("/api/loadtest/waves")
+async def loadtest_waves(user: dict = Depends(require_perm("status", write=False))):
+    """目前主測試的狀態 + 已追加的波次，供網頁顯示與決定能否再加。"""
+    lt = await asyncio.to_thread(loadtest_status)
+    data = await asyncio.to_thread(load_waves)
+    nodes_cfg = load_config().get("nodes", {})
+    used = set(lt.get("nodes") or [])
+    free = [
+        k for k, v in nodes_cfg.items()
+        if v.get("enabled", True) and k not in used
+    ]
+
+    pool_count = 0
+    if lt.get("proxy"):
+        try:
+            pool_count = len(await asyncio.to_thread(_load_proxy_hosts) or [])
+        except Exception:
+            pool_count = 0
+
+    waves = data.get("waves", [])
+    return {
+        "ok": True,
+        "running": lt.get("state") == "running",
+        "test": {
+            "key": lt.get("key", ""),
+            "domain": lt.get("domain", ""),
+            "threads": lt.get("threads", 0),
+            "nodes": list(used),
+            "proxy": bool(lt.get("proxy")),
+            "elapsed": lt.get("elapsed", 0),
+            "duration": lt.get("duration", 0),
+            "started_ts": lt.get("started_ts"),
+        },
+        "waves": waves,
+        "free_nodes": free,
+        # 代理模式時，追加的伺服器必須用不同入口；pool 至少要「已用 + 1」個
+        "proxy_pool_size": pool_count,
+        # 輪換閘道共用一個入口也會拿到不同出口 IP，所以有代理就能追加；
+        # 靜態代理才需要「入口數 > 已用波次 + 1」。
+        "proxy_rotating": (os.getenv("PROXY_ROTATING", "true").strip().lower()
+                           in ("1", "true", "yes", "on")),
+        "can_boost": bool(lt.get("state") == "running" and free
+                          and (not lt.get("proxy") or pool_count >= 1)),
+    }
+
+
+class BoostIn(BaseModel):
+    threads: int
+    nodes: list[str] = []
+
+
+@app.post("/api/loadtest/boost")
+async def loadtest_boost(body: BoostIn, user: dict = Depends(require_perm("deploy", write=True))):
+    """把追加請求寫進控制檔，由 Bot 的 watcher 接手執行。
+
+    壓測的 JMeter 指令組裝、代理分配都只有 Bot 那邊有完整邏輯，
+    網頁不重寫一份，避免兩邊行為分歧。
+    """
+    if body.threads < 1 or body.threads > 10000:
+        raise HTTPException(status_code=400, detail="併發數須介於 1 ~ 10000")
+
+    lt = await asyncio.to_thread(loadtest_status)
+    if lt.get("state") != "running":
+        raise HTTPException(status_code=409, detail="目前沒有執行中的壓測")
+
+    if BOOST_REQUEST.exists():
+        raise HTTPException(status_code=409, detail="上一個追加請求還在處理中")
+
+    BOOST_REQUEST.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "key": lt.get("key", ""),
+        "threads": body.threads,
+        "nodes": body.nodes,
+        "operator": user.get("username") or "web",
+        "ts": time.time(),
+    }
+    tmp = BOOST_REQUEST.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(BOOST_REQUEST)
+    audit("WEB-BOOST", user.get("username") or "-",
+          f"{payload['key']} threads={body.threads} nodes={','.join(body.nodes) or 'auto'}")
+    return {"ok": True, "message": "已送出追加請求，Bot 會在 2 秒內接手"}
+
+
 @app.get("/api/loadtest/replay")
 async def loadtest_replay(
     stem: str = "",

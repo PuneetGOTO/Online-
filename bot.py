@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import discord
 from discord import app_commands
+from discord.ext import tasks
 from dotenv import load_dotenv
 
 from core import distribute as dist
@@ -1400,6 +1401,320 @@ async def stepped_cmd(interaction: discord.Interaction, key: str, stages: str,
     )
 
 
+# ---------------------------------------------------------------- 追加波次
+# JMeter 分散式的引擎清單在啟動時就固定（-R host1,host2），中途無法讓新節點
+# 加入同一場測試。所以「臨時加伺服器」用並行波次實作：對新節點另開一個
+# JMeter 行程，寫自己的 JTL、用自己的代理，與主測試同時跑。
+# 這樣主測試的資料不中斷，代價是報告會分成多份。
+WAVES_FILE = RESULTS_DIR / "waves.json"
+BOOST_REQUEST = RESULTS_DIR / "control" / "boost.json"
+WAVE_PROCS: dict[int, object] = {}
+
+
+def _load_waves() -> dict:
+    try:
+        data = json.loads(WAVES_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("waves"), list):
+            return data
+    except Exception:
+        pass
+    return {"test": {}, "waves": []}
+
+
+def _save_waves(data: dict) -> None:
+    WAVES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WAVES_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(WAVES_FILE)
+
+
+def _status_snapshot() -> dict:
+    try:
+        return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def proxy_rotating() -> bool:
+    """代理是否為「輪換閘道」（同一入口，每次連線自動換出口 IP）。
+
+    config/proxies.txt 目前只有 udealproxy 一個入口，它每次新建連線就換出口，
+    所以追加的伺服器用同一個入口也不會跟主測試撞到來源 IP。
+    若換成固定出口的靜態代理，把 .env 的 PROXY_ROTATING 設成 false，
+    追加時就會強制要求不同的代理入口。
+    """
+    return (os.getenv("PROXY_ROTATING", "true").strip().lower()
+            in ("1", "true", "yes", "on"))
+
+
+def _pick_boost_nodes(nodes_cfg: dict, used: set) -> list:
+    """挑出還沒被主測試佔用的啟用節點。"""
+    return [
+        (k, v) for k, v in nodes_cfg.items()
+        if v.get("enabled", True) and k not in used
+    ]
+
+
+async def start_wave(target: dict, key: str, nodes: list, threads: int,
+                     duration: int, proxy_host: str, operator: str) -> tuple:
+    """對指定節點開一波並行壓測。回傳 (成功, 訊息, 波次編號)。"""
+    if not RUNNING["active"]:
+        return False, "目前沒有執行中的主測試，請先用 /start。", 0
+    if not nodes:
+        return False, "沒有可用的節點可以追加。", 0
+
+    per_node = max(1, threads // len(nodes))
+    protocol, port, path, method, raw = target_request_spec(target)
+    plan = "oneshot-proxy.jmx" if proxy_host else (target.get("plan") or "oneshot.jmx")
+
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    wave_no = len(_load_waves()["waves"]) + 1
+    stem = f"{key}-{ts}-wave{wave_no}"
+    jtl = RESULTS_DIR / f"{stem}.jtl"
+    report = RESULTS_DIR / f"{stem}-report"
+    log_path = RESULTS_DIR / f"{stem}-jmeter.log"
+
+    global_extra = None
+    if proxy_host:
+        from urllib.parse import urlparse as _up
+        parsed = _up(proxy_host if "://" in proxy_host else f"http://{proxy_host}")
+        global_extra = {
+            "proxyHost": parsed.hostname or proxy_host,
+            "proxyPort": str(parsed.port or 8080),
+            "proxyUser": parsed.username or "",
+            "proxyPass": parsed.password or "",
+        }
+
+    cmd = dist.build_command(
+        JMETER_BIN, plan_path(plan), nodes, per_node, duration,
+        target["domain"], jtl, report,
+        extra={"protocol": protocol, "port": port, "path": path, "method": method},
+        global_extra=global_extra,
+    )
+
+    record = {
+        "id": wave_no,
+        "stem": stem,
+        "jtl": jtl.name,
+        "nodes": [k for k, _ in nodes],
+        "per_node": per_node,
+        "threads": per_node * len(nodes),
+        "proxy": proxy_host or "",
+        "duration": duration,
+        "started_ts": time.time(),
+        "ends_ts": time.time() + duration,
+        "status": "running",
+        "requests": 0,
+        "operator": operator,
+    }
+    data = _load_waves()
+    data["waves"].append(record)
+    data["test"] = {
+        "key": key,
+        "domain": target.get("domain", ""),
+        "started_ts": RUNNING["started"].timestamp() if RUNNING.get("started") else time.time(),
+    }
+    _save_waves(data)
+
+    audit("BOOST", operator,
+          f"{key} wave{wave_no} nodes={','.join(record['nodes'])} "
+          f"{per_node}x{len(nodes)}={record['threads']} {duration}s "
+          f"proxy={proxy_host or '-'}")
+
+    async def runner() -> None:
+        def on_progress(count: int) -> None:
+            d = _load_waves()
+            for w in d["waves"]:
+                if w["id"] == wave_no:
+                    w["requests"] = count
+                    break
+            _save_waves(d)
+
+        try:
+            rc = await dist.run_distributed(
+                cmd, jtl, PLANS_DIR, on_progress,
+                log_path=log_path,
+                deadline=time.time() + duration + 180,
+                on_start=lambda proc: WAVE_PROCS.__setitem__(wave_no, proc),
+            )
+            state = "done" if rc == 0 else "failed"
+        except Exception as exc:  # 波次失敗不該影響主測試
+            audit("BOOST-ERROR", operator, f"wave{wave_no} {exc}")
+            state = "failed"
+        finally:
+            WAVE_PROCS.pop(wave_no, None)
+
+        d = _load_waves()
+        for w in d["waves"]:
+            if w["id"] == wave_no:
+                w["status"] = state
+                break
+        _save_waves(d)
+
+    asyncio.create_task(runner())
+    return True, (
+        f"已追加第 {wave_no} 波：{len(nodes)} 節點 × {per_node} = **{record['threads']}** 併發"
+        f" · {duration}s · 代理 `{proxy_host or '無'}`"
+    ), wave_no
+
+
+def stop_waves() -> int:
+    """中止所有追加波次，回傳實際終止的數量。"""
+    killed = 0
+    for wid, proc in list(WAVE_PROCS.items()):
+        try:
+            dist.kill_tree(proc)
+            killed += 1
+        except Exception:
+            pass
+        WAVE_PROCS.pop(wid, None)
+    data = _load_waves()
+    for w in data["waves"]:
+        if w.get("status") == "running":
+            w["status"] = "aborted"
+    _save_waves(data)
+    return killed
+
+
+async def _handle_boost_request(payload: dict) -> str:
+    """處理網頁送來的追加請求（控制檔）。"""
+    key = (payload.get("key") or "").strip()
+    threads = int(payload.get("threads") or 0)
+    operator = (payload.get("operator") or "web").strip()
+
+    data, target = pick_target(key) if key else (None, None)
+    if not target:
+        return "找不到目標"
+
+    nodes_cfg = load_nodes()
+    snap = _status_snapshot()
+    used = set(snap.get("nodes") or [])
+    pool = _pick_boost_nodes(nodes_cfg, used)
+    if not pool:
+        return "沒有未使用的節點可以追加"
+
+    # 代理必須與主測試不同：主測試用 pool[0]，追加波次依序往後取
+    proxy_host = ""
+    if snap.get("proxy"):
+        pool_hosts = [p.host for p in load_proxy_pool()[0]]
+        if not pool_hosts:
+            return "主測試是代理模式，但代理池是空的"
+        if proxy_rotating():
+            proxy_host = pool_hosts[0]
+        else:
+            idx = len(_load_waves()["waves"]) + 1
+            if idx >= len(pool_hosts):
+                return (f"代理池只有 {len(pool_hosts)} 個入口，且設定為固定出口，"
+                        "無法給追加節點分配不同的代理 IP")
+            proxy_host = pool_hosts[idx]
+
+    ends = float(snap.get("started_ts") or 0) + float(snap.get("duration") or 0)
+    remain = int(max(10, ends - time.time()))
+
+    ok, msg, _ = await start_wave(target, key, pool, threads, remain, proxy_host, operator)
+    return msg if ok else msg
+
+
+@tasks.loop(seconds=2)
+async def boost_watcher():
+    """輪詢網頁寫下的追加請求，讓網頁按鈕也能追加波次。"""
+    if not BOOST_REQUEST.exists():
+        return
+    try:
+        payload = json.loads(BOOST_REQUEST.read_text(encoding="utf-8"))
+    except Exception:
+        BOOST_REQUEST.unlink(missing_ok=True)
+        return
+    BOOST_REQUEST.unlink(missing_ok=True)
+    try:
+        result = await _handle_boost_request(payload)
+        audit("BOOST-WEB", str(payload.get("operator") or "web"), result[:160])
+    except Exception as exc:
+        audit("BOOST-WEB-ERROR", "web", str(exc)[:160])
+
+
+@tree.command(name="boost", description="壓測進行中臨時追加節點，加大壓力")
+@app_commands.describe(
+    threads="追加的總併發數（會平均分給追加的節點）",
+    nodes="指定節點名稱（逗號分隔；留空＝自動挑主測試沒用到的）",
+)
+async def boost_cmd(interaction: discord.Interaction, threads: int, nodes: str = ""):
+    uid = interaction.user.id
+    if not is_admin(uid):
+        await interaction.response.send_message("你沒有權限。", ephemeral=True)
+        return
+    if not RUNNING["active"]:
+        await interaction.response.send_message(
+            "目前沒有執行中的測試。追加波次必須在主測試進行中才有意義。", ephemeral=True)
+        return
+    if threads < 1:
+        await interaction.response.send_message("併發數要大於 0。", ephemeral=True)
+        return
+
+    snap = _status_snapshot()
+    key = snap.get("key") or ""
+    if not key:
+        await interaction.response.send_message("讀不到目前測試的目標，請稍後再試。", ephemeral=True)
+        return
+
+    try:
+        _data, target = pick_target(key)
+    except ValueError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True)
+        return
+
+    nodes_cfg = load_nodes()
+    used = set(snap.get("nodes") or [])
+    try:
+        if nodes.strip():
+            names = parse_node_selection(nodes, nodes_cfg) or []
+            picked = [(k, nodes_cfg[k]) for k in names if k in nodes_cfg]
+            if not picked:
+                await interaction.response.send_message("找不到符合的節點。", ephemeral=True)
+                return
+            overlap = [k for k, _ in picked if k in used]
+            if overlap:
+                await interaction.response.send_message(
+                    f"節點 {'、'.join(overlap)} 已在主測試中，追加波次要用不同的機器。",
+                    ephemeral=True)
+                return
+        else:
+            picked = _pick_boost_nodes(nodes_cfg, used)
+    except ValueError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True)
+        return
+
+    if not picked:
+        await interaction.response.send_message(
+            "沒有未使用的節點。請先開新的伺服器並確認它已上線。", ephemeral=True)
+        return
+
+    proxy_host = ""
+    if snap.get("proxy"):
+        pool_hosts = [p.host for p in load_proxy_pool()[0]]
+        if not pool_hosts:
+            await interaction.response.send_message("主測試是代理模式，但代理池是空的。", ephemeral=True)
+            return
+        if proxy_rotating():
+            proxy_host = pool_hosts[0]
+        else:
+            idx = len(_load_waves()["waves"]) + 1
+            if idx >= len(pool_hosts):
+                await interaction.response.send_message(
+                    f"代理池只有 {len(pool_hosts)} 個入口，且設定為固定出口，"
+                    "無法給追加的伺服器分配不同的代理 IP。", ephemeral=True)
+                return
+            proxy_host = pool_hosts[idx]
+
+    ends = float(snap.get("started_ts") or 0) + float(snap.get("duration") or 0)
+    remain = int(max(10, ends - time.time()))
+
+    await interaction.response.defer(thinking=True)
+    ok, msg, _ = await start_wave(
+        target, key, picked, threads, remain, proxy_host, str(interaction.user))
+    await interaction.followup.send(("✅ " if ok else "⚠️ ") + msg)
+
+
 @tree.command(name="abort", description="中止正在執行的壓測（階梯壓測會中止整場）")
 async def abort(interaction: discord.Interaction):
     if not is_staff(interaction.user.id):
@@ -1412,8 +1727,9 @@ async def abort(interaction: discord.Interaction):
     proc = RUNNING.get("proc")
     if proc is not None:
         dist.kill_tree(proc)
+    waves = stop_waves()
     RUNNING.update(active=False, proc=None)
-    audit("ABORT", str(interaction.user), "手動中止")
+    audit("ABORT", str(interaction.user), f"手動中止（追加波次 {waves} 個）")
     patch_status(state="aborted", error="手動中止", updated_by=str(interaction.user))
     await interaction.response.send_message("已中止，流量停止。")
 
@@ -1428,6 +1744,18 @@ async def on_ready():
     else:
         await tree.sync()
         print("已同步全域指令（可能需數分鐘生效）")
+    # 重啟會殺掉進行中的 JMeter 行程，狀態檔卻還停在 running。
+    # 開機時校正一次，避免控制台一直顯示「壓測中」。
+    try:
+        snap = _status_snapshot()
+        if snap.get("state") == "running":
+            patch_status(state="aborted", error="機器人重啟，測試已中斷",
+                         aborted_at=datetime.now().isoformat(timespec="seconds"))
+            print("已修正殘留的 running 狀態（重啟前的測試已中斷）")
+    except Exception:
+        pass
+    if not boost_watcher.is_running():
+        boost_watcher.start()
     print(f"登入為 {client.user} · OWNER {OWNER_ID} · STAFF {len(STAFF_IDS)} 人")
     if OWNER_ID == 0:
         print("警告：未設定 OWNER_ID，所有指令都會被拒絕。")

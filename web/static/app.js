@@ -188,6 +188,7 @@ function updateStrength(inputEl, meterEl) {
 
 /* ---------------------------------------------------------------- 登入 / 初始化 / 重設 */
 
+$('#btn-boost')?.addEventListener('click', submitBoost);
 $('#btn-toggle-password').addEventListener('click', () => {
   const input = $('#login-password');
   input.type = input.type === 'password' ? 'text' : 'password';
@@ -1130,6 +1131,53 @@ function fmtNum(value) {
   return Number(value || 0).toLocaleString('zh-TW');
 }
 
+
+// 追加壓力：壓測進行中對新節點另開一波並行壓測。
+// 真正的 JMeter 指令由 Bot 組裝（那裡才有完整的目標與代理邏輯），
+// 網頁只負責送出請求並顯示結果。
+async function refreshBoost(running) {
+  const wrap = $('#lt-boost');
+  if (!wrap) return;
+  if (!running || !hasPerm('deploy')) {
+    wrap.hidden = true;
+    return;
+  }
+  try {
+    const data = await api('/api/loadtest/waves');
+    wrap.hidden = !data.running;
+    const btn = $('#btn-boost');
+    btn.disabled = !data.can_boost;
+    if (data.can_boost) {
+      btn.title = `可追加的節點：${data.free_nodes.join('、') || '無'}`;
+    } else if (!data.free_nodes.length) {
+      btn.title = '沒有未使用的節點，請先開新的伺服器';
+    } else {
+      btn.title = '代理池沒有多餘入口：追加的伺服器必須使用不同的代理 IP';
+    }
+  } catch (_) {
+    wrap.hidden = true;
+  }
+}
+
+async function submitBoost() {
+  const input = $('#boost-threads');
+  const btn = $('#btn-boost');
+  const threads = Number(input.value);
+  if (!threads || threads < 1) {
+    toast('請輸入大於 0 的併發數', 'err');
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await api('/api/loadtest/boost', { method: 'POST', body: JSON.stringify({ threads }) });
+    toast(res.message || '已送出追加請求', 'ok');
+  } catch (err) {
+    toast(`追加失敗：${err.message}`, 'err');
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 2500);
+  }
+}
+
 function renderLoadtest(lt) {
   ltCache = lt || { state: 'idle' };
   const state = ltCache.state || 'idle';
@@ -1143,6 +1191,7 @@ function renderLoadtest(lt) {
     navMapDot.className = 'nav-dot' + (dotCls ? ' ' + dotCls : '');
   }
   if (window.LiveMap) window.LiveMap.onLoadtestStatus(ltCache);
+  refreshBoost(state === 'running');
   $('#lt-panel').className = 'panel lt-panel ' + state;
   $('#lt-state').textContent = LT_LABELS[state] || state;
 

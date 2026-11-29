@@ -2476,3 +2476,25 @@ body.is-readonly .readonly-pill { display: inline-flex; }
   .lm-camera button { width: 34px; height: 34px; }
   .lm-feed-row, .lm-feed-columns { padding-inline: 7px; gap: 4px; }
 }
+
+/* 壓測進行中的「追加壓力」控制 */
+.lt-boost {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  justify-content: flex-end;
+}
+.lt-boost-input {
+  width: 78px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-input, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: right;
+}
+.lt-boost-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.lt-boost .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
