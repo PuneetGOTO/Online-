@@ -220,6 +220,8 @@ async def execute_test(channel, key: str, target: dict, chosen: list,
 
     # 清掉上一場可能殘留的 JMeter 孤兒進程，否則 RMI 會被佔住導致整場失敗
     await dist.kill_stale_jmeter()
+    # 節點上的引擎也要重置：master 上次若被殺，引擎可能還在跑舊測試
+    await stop_engines("（開測前清理）")
     RUNNING.update(active=True, started=datetime.now(), label=key)
     audit(
         "OVERRIDE" if override else "START",
@@ -1456,6 +1458,50 @@ def _status_snapshot() -> dict:
         return {}
 
 
+async def stop_engines(reason: str = "") -> int:
+    """停掉各節點上殘留的壓測。
+
+    master 被殺（OOM、當機）時，遠端引擎不會自己停——它會照原本的時長
+    繼續打，變成「測試已經沒了，流量還在」。實際發生過：主機 OOM 殺了
+    bot，節點上的引擎又打了十幾分鐘，把目標打成 502。
+
+    做法是重啟各節點的 jmeter-server（連同正在跑的測試一起收掉），
+    再補一刀清掉本機模式留下的 jmeter -n 行程。
+    """
+    nodes = load_nodes()
+    if not nodes:
+        return 0
+
+    def _one(cfg: dict) -> bool:
+        cred = get_cred(cfg.get("_key", "")) or {}
+        try:
+            client = node_wave._connect(
+                cfg["host"], int(cfg.get("ssh_port", 22)),
+                cred.get("user", "root"), cred.get("password", ""),
+                cred.get("private_key", ""),
+            )
+            cmd = ("systemctl restart jmeter-server >/dev/null 2>&1; "
+                   "pkill -f 'ApacheJMeter.jar -n' 2>/dev/null; "
+                   "sleep 1; ss -tn state established 2>/dev/null | grep -cE ':6666|:443'")
+            _, out, _ = client.exec_command(cmd, timeout=40)
+            left = out.read().decode("utf-8", "replace").strip().splitlines()
+            client.close()
+            return True
+        except Exception:
+            return False
+
+    jobs = []
+    for key, cfg in nodes.items():
+        item = dict(cfg)
+        item["_key"] = key
+        jobs.append(asyncio.to_thread(_one, item))
+    results = await asyncio.gather(*jobs, return_exceptions=True)
+    stopped = sum(1 for r in results if r is True)
+    if stopped:
+        audit("ENGINE-STOP", "system", f"{stopped} 台節點已停止 {reason}".strip())
+    return stopped
+
+
 def proxy_rotating() -> bool:
     """代理是否為「輪換閘道」（同一入口，每次連線自動換出口 IP）。
 
@@ -1766,8 +1812,10 @@ async def abort(interaction: discord.Interaction):
     if proc is not None:
         dist.kill_tree(proc)
     waves = stop_waves()
+    stopped = await stop_engines("（手動中止）")
     RUNNING.update(active=False, proc=None)
-    audit("ABORT", str(interaction.user), f"手動中止（追加波次 {waves} 個）")
+    audit("ABORT", str(interaction.user),
+          f"手動中止（追加波次 {waves} 個 · 引擎 {stopped} 台）")
     patch_status(state="aborted", error="手動中止", updated_by=str(interaction.user))
     await interaction.response.send_message("已中止，流量停止。")
 
@@ -1790,6 +1838,8 @@ async def on_ready():
             patch_status(state="aborted", error="機器人重啟，測試已中斷",
                          aborted_at=datetime.now().isoformat(timespec="seconds"))
             print("已修正殘留的 running 狀態（重啟前的測試已中斷）")
+            # 遠端引擎不會跟著 master 死，必須主動收掉，否則流量會繼續打
+            asyncio.create_task(stop_engines("（開機校正）"))
     except Exception:
         pass
     if not boost_watcher.is_running():
