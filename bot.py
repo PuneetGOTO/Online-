@@ -203,11 +203,136 @@ def plan_path(name: str) -> Path | None:
 
 
 # ---------------------------------------------------------------- 執行流程
+async def execute_sharded(channel, key: str, target: dict, node: tuple,
+                         total_threads: int, duration: int, operator: str,
+                         override: bool, extra: dict, plan: str,
+                         pool: list, global_extra: dict) -> None:
+    """把併發平均分給各代理入口，每組一個本機 JMeter 行程。
+
+    分流後每一組的來源 IP（地區）都不同，3D 地圖上就會看到多個地區同時在打。
+    """
+    from urllib.parse import urlparse as _up
+
+    node_key, node_cfg = node
+    cred = get_cred(node_key) or {}
+    node_spec = {
+        "host": node_cfg["host"], "port": int(node_cfg.get("ssh_port", 22)),
+        "user": cred.get("user", "root"), "password": cred.get("password", ""),
+        "private_key": cred.get("private_key", ""),
+    }
+
+    plan_file = plan_path(plan)
+    plan_bytes = plan_file.read_bytes()
+    base_args = [
+        f"-Jhost={target['domain']}",
+        f"-Jprotocol={extra.get('protocol', 'https')}",
+        f"-Jport={extra.get('port', 443)}",
+        f"-Jpath={extra.get('path', '/')}",
+        f"-Jmethod={extra.get('method', 'GET')}",
+    ]
+
+    n = len(pool)
+    per = max(1, total_threads // n)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stem = f"{key}-{ts}"
+
+    shards = []
+    for i, host in enumerate(pool, 1):
+        parsed = _up(host if "://" in host else f"http://{host}")
+        threads = per if i < n else max(1, total_threads - per * (n - 1))
+        shards.append({
+            "name": f"s{i}",
+            "tag": stem,
+            "node": node_spec,
+            "threads": threads,
+            "plan_args": base_args + [
+                f"-JproxyHost={parsed.hostname or host}",
+                f"-JproxyPort={parsed.port or 8080}",
+                f"-JproxyUser={parsed.username or ''}",
+                f"-JproxyPass={parsed.password or ''}",
+            ],
+        })
+
+    await dist.kill_stale_jmeter()
+    await stop_engines("（開測前清理）")
+    RUNNING.update(active=True, started=datetime.now(), label=key, stop=False)
+    audit("OVERRIDE" if override else "START", operator,
+          f"{key} 分流 {n} 組 每組約 {per} 條 nodes={node_key} duration={duration}s")
+
+    started_ts = time.time()
+    base = {
+        "key": key, "domain": target["domain"], "client": target.get("client", ""),
+        "plan": plan, "jtl": f"{stem}-s1.jtl",
+        "threads": total_threads, "per_node": per,
+        "nodes": [node_key], "node_ips": {node_key: node_cfg["host"]},
+        "node_regions": {node_key: node_cfg.get("region", "—")},
+        "proxy": True, "proxy_host": pool[0], "proxy_pool": pool,
+        "duration": duration, "started_ts": started_ts,
+        "operator": operator, "override": override,
+        "shards": [
+            {"name": s["name"], "threads": s["threads"],
+             "jtl": f"{stem}-{s['name']}.jtl",
+             "proxy": s["plan_args"][-4].split("=", 1)[-1]}
+            for s in shards
+        ],
+    }
+    write_status("running", elapsed=0, requests=0, **base)
+
+    embed = discord.Embed(
+        title=f"壓測執行中 · {key}（分流 {n} 組）",
+        description=(f"目標 `{target['domain']}`\n"
+                     f"總併發 **{total_threads}**，平均分給 {n} 個代理入口\n"
+                     f"節點：{node_key} · 持續 {duration}s"),
+        colour=0xEF9F27,
+    )
+    embed.add_field(name="已送回結果", value="0", inline=True)
+    embed.add_field(name="已執行", value="0s", inline=True)
+    msg = await channel.send(embed=embed)
+
+    def on_progress(count: int) -> None:
+        elapsed = int(time.time() - started_ts)
+        write_status("running", elapsed=elapsed, requests=count, **base)
+        embed.set_field_at(0, name="已送回結果", value=f"{count:,}", inline=True)
+        embed.set_field_at(1, name="已執行", value=f"{elapsed}s / {duration}s", inline=True)
+
+    state = "failed"
+    rows = 0
+    try:
+        result = await asyncio.to_thread(
+            node_wave.run_shards, shards, plan_bytes, plan, duration,
+            RESULTS_DIR, on_progress,
+        )
+        rows = int(result.get("rows", 0) or 0)
+        state = "done" if rows > 0 else "failed"
+    except Exception as exc:
+        audit("SHARD-ERROR", operator, f"{key} {type(exc).__name__}: {exc}"[:200])
+    finally:
+        RUNNING.update(active=False, proc=None)
+
+    write_status(state, elapsed=int(time.time() - started_ts), requests=rows, **base)
+    try:
+        await msg.edit(embed=embed)
+    except discord.HTTPException:
+        pass
+
+
 async def execute_test(channel, key: str, target: dict, chosen: list,
                        per_node: int, actual_total: int, duration: int,
                        operator: str, override: bool, extra: dict = None,
                        plan: str = None, global_extra: dict = None,
                        proxy_hosts: list[str] = None) -> None:
+    # 代理有多個入口時走分流：每個入口一個 JMeter 行程，
+    # 併發平均分給各入口。JMeter 的代理是行程層級設定，同一行程內
+    # 所有執行緒只能共用一個代理，所以「600 條走 A 地區、600 條走 B 地區」
+    # 只能拆成多個行程。
+    _pool = list(proxy_hosts or [])
+    if _pool and len(_pool) > 1 and len(chosen) == 1:
+        await execute_sharded(
+            channel, key, target, chosen[0], actual_total, duration,
+            operator, override, extra, plan, _pool, global_extra,
+        )
+        return
+
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     jtl = RESULTS_DIR / f"{key}-{ts}.jtl"
     report = RESULTS_DIR / f"{key}-{ts}-report"

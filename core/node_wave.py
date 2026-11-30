@@ -176,3 +176,54 @@ def run_wave_local(nodes: list, plan_bytes: bytes, plan_name: str,
     rows = sum(r.get("rows", 0) for r in results)
     tails = [r.get("log_tail", "") for r in results if r.get("log_tail")]
     return {"rows": rows, "nodes": results, "errors": errors, "log_tail": " | ".join(tails)[:600]}
+
+def run_shards(shards: list, plan_bytes: bytes, plan_name: str, duration: int,
+               out_dir: Path, on_progress: Callable[[int], None]) -> dict:
+    """多組分流：每組一個代理入口，各自跑一個 JMeter 行程。
+
+    為什麼要拆行程：JMeter 的代理設定是行程層級的（-GproxyHost），
+    同一行程內所有執行緒只能共用一個代理。要「600 條走 A 地區、600 條走
+    B 地區」，只能一個地區一個行程。
+
+    shards: [{"name","node":{host,port,user,password,private_key},"threads","plan_args"}]
+    """
+    lock = threading.Lock()
+    total = {"rows": 0}
+    counters: dict[str, int] = {}
+
+    def worker(shard: dict) -> dict:
+        name = shard["name"]
+        counters[name] = 0
+        node = shard["node"]
+
+        def bump(count: int) -> None:
+            with lock:
+                total["rows"] += max(0, count - counters[name])
+                counters[name] = count
+                on_progress(total["rows"])
+
+        return _run_one(
+            host=node["host"], port=int(node.get("port", 22)),
+            user=node.get("user", "root"), password=node.get("password", ""),
+            private_key=node.get("private_key", ""),
+            plan_bytes=plan_bytes, plan_name=plan_name,
+            plan_args=shard["plan_args"],
+            threads=int(shard["threads"]),
+            ramp=max(5, min(int(shard["threads"]) // 2 or 5, max(5, duration // 3))),
+            duration=duration, tag=f"{shard['tag']}-{name}",
+            local_jtl=out_dir / f"{shard['tag']}-{name}.jtl",
+            on_progress=bump,
+        )
+
+    results = []
+    threads = []
+    for shard in shards:
+        t = threading.Thread(target=lambda s=shard: results.append(worker(s)), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+
+    rows = sum(r.get("rows", 0) for r in results)
+    tails = [r.get("log_tail", "") for r in results if r.get("log_tail")]
+    return {"rows": rows, "shards": results, "log_tail": " | ".join(tails)[:600]}

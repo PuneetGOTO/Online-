@@ -143,14 +143,22 @@ def parse_text(text: str) -> tuple[list[Proxy], list[str]]:
     """解析整份清單。回傳 (成功清單, 錯誤訊息清單)。"""
     proxies: list[Proxy] = []
     errors: list[str] = []
+    seen: set[tuple] = set()
     for lineno, line in enumerate(text.splitlines(), 1):
         try:
             item = parse_line(line)
         except ProxyError as exc:
             errors.append(f"第 {lineno} 行：{exc}")
             continue
-        if item is not None:
-            proxies.append(item)
+        if item is None:
+            continue
+        # 重複貼同一筆沒有任何意義（同帳號同地區就是同一個出口池），
+        # 去重才不會讓「貼 100 行」變成「把執行緒切成 100 份」。
+        key = (item.scheme, item.host, item.port, item.user, item.password)
+        if key in seen:
+            continue
+        seen.add(key)
+        proxies.append(item)
     return proxies, errors
 
 

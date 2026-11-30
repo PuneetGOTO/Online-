@@ -3542,6 +3542,14 @@ async def loadtest_stream(request: Request):
             wanted: dict[str, str] = {}
             if main_jtl:
                 wanted[str(main_jtl)] = ""
+            # 分流模式：每一組寫自己的 JTL，全部都要追
+            for shard in (lt.get("shards") or []):
+                sname = shard.get("jtl") or ""
+                if not sname:
+                    continue
+                spath = RESULTS_DIR / sname
+                if spath.exists():
+                    wanted[str(spath)] = ""
             wave_data = await asyncio.to_thread(load_waves)
             for w in wave_data.get("waves", []):
                 if w.get("status") not in ("running", "done"):
