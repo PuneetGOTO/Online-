@@ -1359,6 +1359,7 @@ function renderTargets(targets) {
             <span>併發上限 <b>${t.max_threads}</b></span>
             <span>時長上限 <b>${t.max_duration}s</b></span>
             <span>授權至 <b>${esc(t.authorized_until || '—')}</b></span>
+            ${t.estimate && t.estimate.gb != null ? `<span title="依這個目標上一場的實測延遲與位元組數推算">滿載預估 <b>${t.estimate.gb} GB</b> / ${t.estimate.requests >= 10000 ? (t.estimate.requests / 10000).toFixed(1) + ' 萬筆' : t.estimate.requests.toLocaleString() + ' 筆'}</span>` : ''}
           </div>
         </div>
         ${writable ? `<div class="target-actions">

@@ -2127,6 +2127,31 @@ def validate_target(body: TargetBody) -> dict:
     }
 
 
+def _target_estimate(key: str, threads: int, duration: int) -> dict:
+    """目標列上的流量估算（帶快取，避免每次刷新都重讀 JTL）。"""
+    if not threads or not duration:
+        return {}
+    try:
+        now = time.time()
+        cached = _EST_CACHE.get(key)
+        if not cached or now - cached[0] > _EST_TTL:
+            jtl = _target_jtl(key)
+            if not jtl:
+                return {}
+            profile = _jtl_profile(jtl)
+            if not profile:
+                return {}
+            _EST_CACHE[key] = (now, profile, jtl.name)
+            cached = _EST_CACHE[key]
+        profile = cached[1]
+        avg_ms = max(1.0, profile["avg_ms"])
+        requests = threads / (avg_ms / 1000.0) * duration
+        gb = requests * profile["avg_bytes"] * 1.15 / 1e9
+        return {"requests": int(requests), "gb": round(gb, 2), "avg_ms": profile["avg_ms"]}
+    except Exception:
+        return {}
+
+
 def _target_view(key: str, cfg: dict) -> dict:
     return {
         "key": key,
@@ -2144,6 +2169,9 @@ def _target_view(key: str, cfg: dict) -> dict:
         "authorized_until": cfg.get("authorized_until", ""),
         "updated_at": cfg.get("updated_at", ""),
         "ready": bool(cfg.get("url") or cfg.get("last_url")),
+        "estimate": _target_estimate(
+            key, int(cfg.get("max_threads") or 0), int(cfg.get("max_duration") or 0)
+        ),
     }
 
 
