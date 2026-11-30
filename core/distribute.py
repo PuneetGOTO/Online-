@@ -176,12 +176,17 @@ async def run_distributed(cmd: list[str], jtl: Path, cwd: Path, on_progress,
     """
     sink = open(log_path, "wb") if log_path else asyncio.subprocess.DEVNULL
     try:
+        # master 只負責分派與收結果，不需要大堆積。主機只有 1.9G 記憶體時，
+        # JMeter 預設的 1/4 會跟 web 服務搶到 OOM（實際發生過，bot 被殺）。
+        env = dict(os.environ)
+        env.setdefault("JVM_ARGS", os.getenv("MASTER_JVM_ARGS", "-Xms256m -Xmx512m"))
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(cwd),
             stdout=sink,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
+            env=env,
         )
         if on_start is not None:
             on_start(proc)

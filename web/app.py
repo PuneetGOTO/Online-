@@ -3131,6 +3131,46 @@ def _resolve_dst_info(domain: str) -> dict:
     return {"domain": domain, "ip": ip, "geo": _geo_of_ip(ip, "US")}
 
 
+# 串流每 0.2 秒跑一輪，若每輪都做 DNS 解析與讀設定檔，2400 併發下
+# 會把 CPU 吃光（實測 web 行程吃到 56%）。這些資料變動很慢，快取起來。
+_DST_CACHE: dict[str, tuple[float, dict]] = {}
+_DST_TTL = 30.0
+_NODE_CFG_CACHE: dict[str, tuple[float, dict]] = {}
+_PROXY_CACHE: dict[str, tuple[float, list]] = {}
+_SLOW_TTL = 5.0
+
+
+def _resolve_dst_cached(domain: str) -> dict:
+    key = (domain or "").strip()
+    now = time.time()
+    hit = _DST_CACHE.get(key)
+    if hit and now - hit[0] < _DST_TTL:
+        return hit[1]
+    info = _resolve_dst_info(key)
+    _DST_CACHE[key] = (now, info)
+    return info
+
+
+def _node_cfg_cached() -> dict:
+    now = time.time()
+    hit = _NODE_CFG_CACHE.get("nodes")
+    if hit and now - hit[0] < _SLOW_TTL:
+        return hit[1]
+    nodes = load_config().get("nodes", {})
+    _NODE_CFG_CACHE["nodes"] = (now, nodes)
+    return nodes
+
+
+def _proxy_hosts_cached() -> list:
+    now = time.time()
+    hit = _PROXY_CACHE.get("hosts")
+    if hit and now - hit[0] < _SLOW_TTL:
+        return hit[1]
+    hosts = _load_proxy_hosts()
+    _PROXY_CACHE["hosts"] = (now, hosts)
+    return hosts
+
+
 def _latest_jtl_file() -> Optional[Path]:
     if not RESULTS_DIR.exists():
         return None
@@ -3220,12 +3260,22 @@ _EST_CACHE: dict[str, tuple[float, dict]] = {}
 _EST_TTL = 60.0
 
 
-def _jtl_profile(path: Path) -> dict:
-    """從 JTL 算出平均延遲與每筆請求的位元組數。"""
+def _jtl_profile(path: Path, tail_bytes: int = 2_000_000) -> dict:
+    """從 JTL 算出平均延遲與每筆請求的位元組數。
+
+    只讀檔尾約 2MB（幾千筆），估算用不著整份檔案；
+    壓測進行中 JTL 會長到幾十萬行，整份讀會卡住事件迴圈。
+    """
     total = 0
     ms_sum = 0.0
     byte_sum = 0.0
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        size = fh.seek(0, 2)
+        if size > tail_bytes:
+            fh.seek(size - tail_bytes)
+            fh.readline()  # 丟掉可能被截斷的半行
+        else:
+            fh.seek(0)
         reader = csv.DictReader(fh)
         for row in reader:
             total += 1
@@ -3544,9 +3594,9 @@ async def loadtest_stream(request: Request):
 
             now = time.time()
             if new_rows:
-                node_map = load_config().get("nodes", {})
-                proxy_hosts = await asyncio.to_thread(_load_proxy_hosts)
-                dst_info = await asyncio.to_thread(_resolve_dst_info, lt.get("domain", ""))
+                node_map = await asyncio.to_thread(_node_cfg_cached)
+                proxy_hosts = await asyncio.to_thread(_proxy_hosts_cached)
+                dst_info = await asyncio.to_thread(_resolve_dst_cached, lt.get("domain", ""))
 
                 batch_n = len(new_rows)
                 for r, _node in new_rows:
@@ -3583,7 +3633,7 @@ async def loadtest_stream(request: Request):
                     rate_window.popleft()
                 span = max(0.5, now - rate_window[0][0]) if rate_window else 1.0
                 rps = round(sum(c for _, c in rate_window) / span, 1) if rate_window else 0.0
-                dst_info = await asyncio.to_thread(_resolve_dst_info, lt.get("domain", "")) if lt.get("domain") else None
+                dst_info = await asyncio.to_thread(_resolve_dst_cached, lt.get("domain", "")) if lt.get("domain") else None
                 tick_payload = {
                     "loadtest": lt,
                     "total": total_cnt or lt.get("requests") or 0,
@@ -3597,7 +3647,7 @@ async def loadtest_stream(request: Request):
                 last_keepalive = now
                 yield ": keepalive\n\n"
 
-            await asyncio.sleep(0.2 if state == "running" else 1.0)
+            await asyncio.sleep(0.3 if state == "running" else 1.0)
 
     return StreamingResponse(
         event_gen(),
