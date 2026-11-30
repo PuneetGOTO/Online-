@@ -190,6 +190,9 @@ function updateStrength(inputEl, meterEl) {
 
 $('#btn-boost')?.addEventListener('click', submitBoost);
 $('#btn-limits')?.addEventListener('click', openLimits);
+['max_threads', 'max_duration'].forEach((name) => {
+  $('#target-form')?.[name]?.addEventListener('input', scheduleEstimate);
+});
 $('#btn-limits-cancel')?.addEventListener('click', closeLimits);
 $('#limits-modal-close')?.addEventListener('click', closeLimits);
 $('#limits-form')?.addEventListener('submit', async (event) => {
@@ -563,7 +566,7 @@ function renderNodes(nodes, job) {
           </div>
           <div class="metric">
             <span class="k">執行緒上限</span>
-            <span class="v">${node.max_threads}</span>
+            <span class="v">${node.max_threads}${node.cores ? ` <span class="muted-val">(${node.cores} 核)</span>` : ''}</span>
           </div>
           <div class="metric">
             <span class="k">檢查</span>
@@ -1428,6 +1431,45 @@ async function extendTarget(key) {
   }
 }
 
+
+/* ---------------------------------------------------------------- 流量估算 */
+// 壓測走代理，流量要錢。用同一目標上一場的實測延遲與位元組數，
+// 反推這個併發跑這麼久會產生多少請求與 GB。
+let estimateTimer = null;
+async function refreshTrafficEstimate() {
+  const form = $('#target-form');
+  const box = $('#traffic-estimate');
+  if (!form || !box) return;
+  const threads = Number(form.max_threads.value);
+  const duration = Number(form.max_duration.value);
+  if (!threads || !duration || threads < 1 || duration < 1) {
+    box.textContent = '—';
+    return;
+  }
+  const key = editingTargetKey || '';
+  try {
+    const q = new URLSearchParams({ threads, duration });
+    if (key) q.set('key', key);
+    const data = await api(`/api/loadtest/estimate?${q.toString()}`);
+    if (!data.ok) {
+      box.textContent = `預估流量：${data.reason || '無法估算'}`;
+      return;
+    }
+    const wan = data.requests >= 10000
+      ? `${(data.requests / 10000).toFixed(1)} 萬`
+      : data.requests.toLocaleString();
+    box.textContent = `預估 ${wan} 筆請求 · 約 ${data.gb} GB 代理流量`
+      + `（依 ${data.avg_ms} ms / ${Math.round(data.avg_bytes)} bytes 推算）`;
+  } catch (err) {
+    box.textContent = `預估流量：${err.message}`;
+  }
+}
+
+function scheduleEstimate() {
+  clearTimeout(estimateTimer);
+  estimateTimer = setTimeout(refreshTrafficEstimate, 400);
+}
+
 async function ensureTargetPlans() {
   if (targetPlans.length) return;
   try {
@@ -1562,6 +1604,7 @@ async function openTargetModal(key) {
   }
   $('#target-modal').classList.remove('hidden');
   updatePlanHint();
+  refreshTrafficEstimate();
   setTimeout(() => targetForm.url.focus(), 50);
 }
 

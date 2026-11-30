@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import csv
+
+import paramiko
 import hashlib
 import hmac
 import ipaddress
@@ -1159,6 +1161,86 @@ async def deploy_one(job: Job, key: str, cfg: dict, master_ip: str) -> bool:
     return True
 
 
+# 執行緒上限的兩個係數，都可以用環境變數覆寫：
+#   THREADS_PER_CORE  CPU 每核能帶幾條執行緒
+#   THREADS_PER_GB    每 GB 記憶體能帶幾條（JMeter 的堆疊與取樣結果都吃記憶體）
+# 實測參考：16 核 62G 跑 2400 條正常；4 核 8G 跑 600 條時引擎中途失去回應。
+THREADS_PER_CORE = int(os.getenv("THREADS_PER_CORE", "150") or 150)
+THREADS_PER_GB = int(os.getenv("THREADS_PER_GB", "80") or 80)
+
+
+def _detect_specs_sync(host: str, port: int, user: str, password: str,
+                       private_key: str) -> dict:
+    """SSH 進節點讀 CPU 核數與記憶體。"""
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    kwargs = {
+        "hostname": host, "port": port, "username": user or "root",
+        "timeout": 15, "banner_timeout": 15, "auth_timeout": 15,
+        "allow_agent": False, "look_for_keys": False,
+    }
+    if private_key:
+        import io as _io
+        kwargs["pkey"] = paramiko.Ed25519Key.from_private_key(_io.StringIO(private_key))
+    else:
+        kwargs["password"] = password
+    try:
+        client.connect(**kwargs)
+        _, out, _ = client.exec_command(
+            "nproc; awk '/MemTotal/{printf \"%d\", $2/1024/1024}' /proc/meminfo", timeout=20
+        )
+        body = out.read().decode("utf-8", "replace").strip().splitlines()
+        cores = int((body[0] or "0").strip() or 0) if body else 0
+        mem = int(float(body[1])) if len(body) > 1 and body[1].strip() else 0
+        return {"cores": cores, "memory_gb": mem}
+    finally:
+        client.close()
+
+
+async def detect_node_specs(key: str, cfg: dict) -> None:
+    """部署成功後依實際硬體設定執行緒上限。
+
+    開服機器人送過來的 max_threads 是它自己 .env 裡的值（預設 600），
+    跟機器實際有幾核無關。部署時機器就在手邊，直接問它最快也最準。
+    """
+    if cfg.get("threads_locked"):
+        return
+    cred = await asyncio.to_thread(get_cred, key) or {}
+    try:
+        spec = await asyncio.to_thread(
+            _detect_specs_sync, cfg["host"], int(cfg.get("ssh_port", 22)),
+            cred.get("user", "root"), cred.get("password", ""),
+            cred.get("private_key", ""),
+        )
+    except Exception as exc:
+        audit("NODE-SPEC-FAIL", key, f"{type(exc).__name__}: {exc}"[:120])
+        return
+
+    cores = int(spec.get("cores") or 0)
+    if cores <= 0:
+        return
+    config = load_config()
+    node = config.get("nodes", {}).get(key)
+    if not node:
+        return
+    old = int(node.get("max_threads") or 0)
+    mem = int(spec.get("memory_gb") or 0)
+    node["cores"] = cores
+    node["memory_gb"] = mem
+
+    # 只按 CPU 算會出事：16 核 7G 這種不均衡的機器，2400 條執行緒會先把記憶體吃光。
+    # 兩邊各算一次取小的，才是這台真正撐得住的量。
+    by_cpu = cores * THREADS_PER_CORE
+    by_mem = mem * THREADS_PER_GB if mem else by_cpu
+    node["max_threads"] = max(200, min(by_cpu, by_mem))
+    save_config(config)
+    if old != node["max_threads"]:
+        limit_by = "記憶體" if by_mem < by_cpu else "CPU"
+        audit("NODE-SPEC", key,
+              f"{cores} 核 / {mem}G，執行緒上限 {old} → {node['max_threads']}"
+              f"（CPU {by_cpu} / 記憶體 {by_mem}，受限於{limit_by}）")
+
+
 async def run_deploy(job: Job, keys: list[str], master_ip: str) -> None:
     ok = fail = 0
     try:
@@ -1172,6 +1254,17 @@ async def run_deploy(job: Job, keys: list[str], master_ip: str) -> None:
                 continue
             if await deploy_one(job, key, cfg, master_ip):
                 ok += 1
+                try:
+                    await detect_node_specs(key, cfg)
+                    node_now = load_config().get("nodes", {}).get(key) or {}
+                    if node_now.get("cores"):
+                        job.log(
+                            f"偵測到 {node_now['cores']} 核 / {node_now.get('memory_gb', '?')}G，"
+                            f"執行緒上限設為 {node_now.get('max_threads')}",
+                            "ok",
+                        )
+                except Exception as exc:
+                    job.log(f"規格偵測失敗（不影響部署）：{exc}", "warn")
             else:
                 fail += 1
 
@@ -1793,6 +1886,8 @@ async def get_state(user: dict = Depends(require_auth)):
                     "has_password": False if is_viewer else (key in creds),
                     "region": cfg.get("region", "—"),
                     "max_threads": int(cfg.get("max_threads", 0)),
+                    "cores": int(cfg.get("cores") or 0),
+                    "memory_gb": int(cfg.get("memory_gb") or 0),
                     "enabled": bool(cfg.get("enabled", True)),
                     "note": cfg.get("note", ""),
                     "source": cfg.get("source", ""),
@@ -3088,6 +3183,106 @@ def load_waves() -> dict:
     except Exception:
         pass
     return {"test": {}, "waves": []}
+
+
+# ---------------------------------------------------------------- 流量估算
+# 壓測跑的是代理，流量是要錢的。開測前先估「這個併發跑這麼久會吃多少 GB」，
+# 用同一目標上一場的實測延遲與平均位元組數來算，比憑感覺猜準得多。
+_EST_CACHE: dict[str, tuple[float, dict]] = {}
+_EST_TTL = 60.0
+
+
+def _jtl_profile(path: Path) -> dict:
+    """從 JTL 算出平均延遲與每筆請求的位元組數。"""
+    total = 0
+    ms_sum = 0.0
+    byte_sum = 0.0
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            total += 1
+            try:
+                ms_sum += float(row.get("elapsed") or 0)
+            except ValueError:
+                pass
+            for field in ("bytes", "sentBytes"):
+                try:
+                    byte_sum += float(row.get(field) or 0)
+                except ValueError:
+                    pass
+    if not total:
+        return {}
+    return {
+        "samples": total,
+        "avg_ms": round(ms_sum / total, 1),
+        "avg_bytes": round(byte_sum / total, 1),
+    }
+
+
+def _target_jtl(key: str) -> Optional[Path]:
+    results = PROJECT_DIR / "results"
+    if not results.exists():
+        return None
+    if key:
+        files = sorted(results.glob(f"{key}-*.jtl"), key=lambda f: f.stat().st_mtime, reverse=True)
+        if files:
+            return files[0]
+    files = sorted(results.glob("*.jtl"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return files[0] if files else None
+
+
+@app.get("/api/loadtest/estimate")
+async def loadtest_estimate(
+    threads: int,
+    duration: int,
+    key: str = "",
+    user: dict = Depends(require_perm("status", write=False)),
+):
+    """估算指定併發與時長會產生多少請求與多少流量。
+
+    假設每個執行緒依上一場的平均延遲循環送請求：
+        每秒請求數 ≈ threads ÷ (平均延遲 / 1000)
+        總請求數   ≈ 每秒請求數 × 時長
+        流量       ≈ 總請求數 × 每筆位元組（含送出）
+    再乘 1.15 作為連線與標頭的額外開銷。
+    """
+    if threads < 1 or duration < 1:
+        raise HTTPException(status_code=400, detail="併發與時長需大於 0")
+
+    cache_key = key or "__latest__"
+    now = time.time()
+    cached = _EST_CACHE.get(cache_key)
+    if cached and now - cached[0] < _EST_TTL:
+        profile = cached[1]
+        source = cached[2] if len(cached) > 2 else ""
+    else:
+        jtl = await asyncio.to_thread(_target_jtl, key)
+        if not jtl:
+            return {"ok": False, "reason": "沒有歷史壓測資料可以參考",
+                    "threads": threads, "duration": duration}
+        profile = await asyncio.to_thread(_jtl_profile, jtl)
+        source = jtl.name
+        if not profile:
+            return {"ok": False, "reason": "歷史資料為空", "threads": threads, "duration": duration}
+        _EST_CACHE[cache_key] = (now, profile, source)
+
+    avg_ms = max(1.0, profile["avg_ms"])
+    rps = threads / (avg_ms / 1000.0)
+    requests = rps * duration
+    gb = requests * profile["avg_bytes"] * 1.15 / 1e9
+
+    return {
+        "ok": True,
+        "threads": threads,
+        "duration": duration,
+        "avg_ms": profile["avg_ms"],
+        "avg_bytes": profile["avg_bytes"],
+        "rps": round(rps, 1),
+        "requests": int(requests),
+        "gb": round(gb, 2),
+        "source": source,
+        "samples": profile["samples"],
+    }
 
 
 @app.get("/api/loadtest/waves")
