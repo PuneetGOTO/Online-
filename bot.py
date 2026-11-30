@@ -637,7 +637,7 @@ async def target_approve(interaction: discord.Interaction, key: str, threads: in
 
     limits = data.get("limits", {})
     g_t = limits.get("global_max_threads", 5000)
-    g_d = limits.get("global_max_duration", 1800)
+    g_d = limits.get("global_max_duration", 100000)
     if not 1 <= threads <= g_t:
         await interaction.response.send_message(f"併發上限須介於 1 ~ {g_t}。", ephemeral=True)
         return

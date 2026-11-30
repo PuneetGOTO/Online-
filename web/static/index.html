@@ -402,6 +402,7 @@
             </div>
             <span class="spacer"></span>
             <span class="results-hint">Discord 僅可選用啟用項目</span>
+            <button class="btn small op-only" id="btn-limits">上限設定</button>
             <button class="btn primary small op-only" id="btn-add-target">新增目標</button>
           </div>
           <div class="targets-list" id="targets-list">
@@ -723,7 +724,7 @@
       </label>
       <label class="field">
         <span>執行緒上限</span>
-        <input name="max_threads" type="number" min="1" max="10000" value="600">
+        <input name="max_threads" type="number" min="1" max="200000" value="600">
       </label>
       <label class="field span2">
         <span>備註</span>
@@ -772,11 +773,11 @@
       <p class="plan-hint span2" id="plan-hint"></p>
       <label class="field">
         <span>併發上限</span>
-        <input name="max_threads" type="number" min="1" max="10000" value="600">
+        <input name="max_threads" type="number" min="1" max="200000" value="600">
       </label>
       <label class="field">
         <span>時長上限（秒）</span>
-        <input name="max_duration" type="number" min="5" max="1800" value="600">
+        <input name="max_duration" type="number" min="5" max="864000" value="600">
       </label>
       <label class="field span2">
         <span>授權天數</span>
@@ -792,6 +793,36 @@
       <span class="spacer"></span>
       <button type="button" class="btn" id="btn-target-cancel">取消</button>
       <button type="submit" class="btn primary" id="btn-target-save">儲存</button>
+    </div>
+  </form>
+</div>
+
+<!-- 全域上限彈窗 -->
+<div id="limits-modal" class="modal hidden">
+  <form class="modal-card form-card" id="limits-form" autocomplete="off">
+    <div class="modal-head">
+      <h3>全域上限</h3>
+      <button type="button" class="icon-btn" id="limits-modal-close" aria-label="關閉">×</button>
+    </div>
+    <div class="form-body">
+      <p class="plan-hint span2">
+        目標的「併發上限 / 時長上限」都不能超過這裡的數字。改大之後，
+        既有目標的上限不會自動跟著變，要各自再調。
+      </p>
+      <label class="field">
+        <span>全域併發上限</span>
+        <input name="global_max_threads" type="number" min="1" max="200000" required>
+      </label>
+      <label class="field">
+        <span>全域時長上限（秒）</span>
+        <input name="global_max_duration" type="number" min="5" max="864000" required>
+      </label>
+    </div>
+    <div class="form-foot">
+      <span class="form-status" id="limits-status"></span>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="btn-limits-cancel">取消</button>
+      <button type="submit" class="btn primary" id="btn-limits-save">儲存</button>
     </div>
   </form>
 </div>

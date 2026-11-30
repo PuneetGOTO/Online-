@@ -189,6 +189,35 @@ function updateStrength(inputEl, meterEl) {
 /* ---------------------------------------------------------------- 登入 / 初始化 / 重設 */
 
 $('#btn-boost')?.addEventListener('click', submitBoost);
+$('#btn-limits')?.addEventListener('click', openLimits);
+$('#btn-limits-cancel')?.addEventListener('click', closeLimits);
+$('#limits-modal-close')?.addEventListener('click', closeLimits);
+$('#limits-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const status = $('#limits-status');
+  const btn = $('#btn-limits-save');
+  btn.disabled = true;
+  status.textContent = '儲存中…';
+  status.className = 'form-status';
+  try {
+    await api('/api/limits', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        global_max_threads: Number(form.global_max_threads.value),
+        global_max_duration: Number(form.global_max_duration.value),
+      }),
+    });
+    toast('已更新全域上限', 'ok');
+    closeLimits();
+    await refreshState();
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'form-status err';
+  } finally {
+    btn.disabled = false;
+  }
+});
 $('#btn-toggle-password').addEventListener('click', () => {
   const input = $('#login-password');
   input.type = input.type === 'password' ? 'text' : 'password';
@@ -1334,11 +1363,69 @@ function renderTargets(targets) {
             <input type="checkbox" data-act="toggle-target" data-key="${esc(t.key)}" ${active ? 'checked' : ''}>
             <span class="slider"></span>
           </label>
+          ${expired ? `<button class="btn small" data-act="extend-target" data-key="${esc(t.key)}" title="延長授權期限">延期</button>` : ''}
           <button class="icon-mini" data-act="edit-target" data-key="${esc(t.key)}" title="編輯">${ICON_EDIT}</button>
           <button class="icon-mini danger" data-act="delete-target" data-key="${esc(t.key)}" title="刪除">${ICON_TRASH}</button>
         </div>` : ''}
       </article>`;
   }).join('');
+}
+
+
+/* ---------------------------------------------------------------- 全域上限 */
+async function openLimits() {
+  const status = $('#limits-status');
+  status.textContent = '讀取中…';
+  status.className = 'form-status';
+  $('#limits-modal').classList.remove('hidden');
+  try {
+    const data = await api('/api/targets');
+    const form = $('#limits-form');
+    form.global_max_threads.value = data.limits?.global_max_threads ?? 5000;
+    form.global_max_duration.value = data.limits?.global_max_duration ?? 100000;
+    status.textContent = '';
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'form-status err';
+  }
+}
+
+function closeLimits() {
+  $('#limits-modal').classList.add('hidden');
+}
+
+/* 延期：把授權期限往後推，其餘設定原樣保留 */
+async function extendTarget(key) {
+  const t = latestTargets.find((item) => item.key === key);
+  if (!t) return;
+  const input = window.prompt(`「${key}」目前的授權到 ${t.authorized_until || '—'}\n要延長幾天？（1 ~ 365）`, '30');
+  if (input === null) return;
+  const days = Number(input);
+  if (!Number.isFinite(days) || days < 1 || days > 365) {
+    toast('天數需在 1 ~ 365 之間', 'err');
+    return;
+  }
+  const until = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  try {
+    await api(`/api/targets/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        url: t.url,
+        key: t.key,
+        client: t.client || '',
+        plan: t.plan,
+        max_threads: t.max_threads,
+        max_duration: t.max_duration,
+        authorized_days: days,
+        authorized_until: until,
+        enabled: t.status === 'approved',
+      }),
+    });
+    toast(`已延長至 ${until}`, 'ok');
+    await refreshState();
+  } catch (err) {
+    toast(`延期失敗：${err.message}`, 'err');
+  }
 }
 
 async function ensureTargetPlans() {
@@ -1406,6 +1493,8 @@ $('#targets-list').addEventListener('click', async (event) => {
 
   if (act === 'edit-target') {
     openTargetModal(key);
+  } else if (act === 'extend-target') {
+    await extendTarget(key);
   } else if (act === 'delete-target') {
     if (!confirm(`刪除目標 ${key}？之後 Discord 將無法選用它。`)) return;
     try {

@@ -425,12 +425,12 @@ def save_config(data: dict) -> None:
 
 def load_targets() -> dict:
     if not TARGETS_FILE.exists():
-        return {"limits": {"global_max_threads": 5000, "global_max_duration": 1800},
+        return {"limits": {"global_max_threads": 5000, "global_max_duration": 100000},
                 "targets": {}}
     with open(TARGETS_FILE, encoding="utf-8") as f:
         data = json.load(f)
     data.setdefault("targets", {})
-    data.setdefault("limits", {"global_max_threads": 5000, "global_max_duration": 1800})
+    data.setdefault("limits", {"global_max_threads": 5000, "global_max_duration": 100000})
     return data
 
 
@@ -1372,7 +1372,7 @@ class TargetBody(BaseModel):
     client: str = ""
     plan: str = "oneshot.jmx"
     max_threads: int = 600
-    max_duration: int = 1800
+    max_duration: int = 100000
     authorized_days: int = 30
     authorized_until: Optional[str] = None
     enabled: bool = True
@@ -1991,7 +1991,7 @@ def validate_target(body: TargetBody) -> dict:
 
     limits = load_targets().get("limits", {})
     cap_t = int(limits.get("global_max_threads", 5000))
-    cap_d = int(limits.get("global_max_duration", 1800))
+    cap_d = int(limits.get("global_max_duration", 100000))
     if not 1 <= body.max_threads <= cap_t:
         raise HTTPException(status_code=400, detail=f"併發上限需在 1 ~ {cap_t} 之間")
     if not 5 <= body.max_duration <= cap_d:
@@ -2105,6 +2105,43 @@ async def list_targets_api(_=Depends(require_perm("targets", write=False))):
     items.sort(key=lambda x: x["key"])
     plans = [_plan_info(p.name) for p in sorted(PLANS_DIR.glob("*.jmx"))]
     return {"items": items, "plans": plans, "limits": data.get("limits", {})}
+
+
+class LimitsBody(BaseModel):
+    global_max_threads: Optional[int] = None
+    global_max_duration: Optional[int] = None
+
+
+@app.patch("/api/limits")
+async def update_limits(
+    body: LimitsBody,
+    request: Request,
+    user: dict = Depends(require_perm("targets", write=True)),
+):
+    """調整全域上限。目標的「併發上限 / 時長上限」都不能超過這裡的數字。"""
+    store = load_targets()
+    limits = store.setdefault("limits", {})
+    changed = {}
+
+    if body.global_max_threads is not None:
+        if not 1 <= body.global_max_threads <= 200000:
+            raise HTTPException(status_code=400, detail="全域併發上限需在 1 ~ 200000 之間")
+        limits["global_max_threads"] = body.global_max_threads
+        changed["global_max_threads"] = body.global_max_threads
+
+    if body.global_max_duration is not None:
+        if not 5 <= body.global_max_duration <= 864000:
+            raise HTTPException(status_code=400, detail="全域時長上限需在 5 ~ 864000 秒之間")
+        limits["global_max_duration"] = body.global_max_duration
+        changed["global_max_duration"] = body.global_max_duration
+
+    if not changed:
+        raise HTTPException(status_code=400, detail="沒有要更新的欄位")
+
+    save_targets(store)
+    audit("LIMITS", user.get("username") or (request.client.host if request.client else "-"),
+          " ".join(f"{k}={v}" for k, v in changed.items()))
+    return {"ok": True, "limits": limits}
 
 
 @app.post("/api/targets")
